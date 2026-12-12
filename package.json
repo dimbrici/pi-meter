@@ -1,0 +1,31 @@
+{
+  "name": "pi-meter",
+  "version": "0.1.0",
+  "description": "Records what every pi session costs: calls, tokens and dollars, invisible to the model.",
+  "type": "module",
+  "license": "MIT",
+  "author": "dimbrici",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dimbrici/pi-meter.git"
+  },
+  "keywords": ["pi", "pi-package", "extension", "cost", "tokens", "usage"],
+  "pi": {
+    "extensions": ["./extensions/meter.ts"]
+  },
+  "files": ["extensions/", "lib/", "LICENSE", "README.md"],
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  }
+}
