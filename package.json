@@ -1,31 +1,63 @@
 {
-  "name": "pi-meter",
-  "version": "0.1.0",
-  "description": "Records what every pi session costs: calls, tokens and dollars, invisible to the model.",
-  "type": "module",
-  "license": "MIT",
-  "author": "dimbrici",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/dimbrici/pi-meter.git"
-  },
-  "keywords": ["pi", "pi-package", "extension", "cost", "tokens", "usage"],
-  "pi": {
-    "extensions": ["./extensions/meter.ts"]
-  },
-  "files": ["extensions/", "lib/", "LICENSE", "README.md"],
-  "engines": {
-    "node": ">=22.19"
-  },
-  "scripts": {
-    "test": "node --test \"test/*.test.mjs\""
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
-  },
-  "peerDependenciesMeta": {
-    "@earendil-works/pi-coding-agent": {
-      "optional": true
-    }
-  }
+	"name": "pi-meter",
+	"version": "0.1.0",
+	"description": "Records what every pi session costs: calls, tokens and dollars, invisible to the model.",
+	"type": "module",
+	"license": "MIT",
+	"author": "dimbrici",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/dimbrici/pi-meter.git"
+	},
+	"keywords": [
+		"pi",
+		"pi-package",
+		"extension",
+		"cost",
+		"tokens",
+		"usage"
+	],
+	"pi": {
+		"extensions": [
+			"./extensions/meter.ts"
+		]
+	},
+	"files": [
+		"extensions/",
+		"lib/",
+		"LICENSE",
+		"README.md"
+	],
+	"engines": {
+		"node": ">=22.19"
+	},
+	"scripts": {
+		"test": "node --test \"test/*.test.mjs\"",
+		"typecheck": "tsc --noEmit",
+		"check": "biome check .",
+		"check:changed": "biome check --changed --since=main --no-errors-on-unmatched",
+		"format": "biome format --write .",
+		"lint": "biome lint .",
+		"check:commits": "node .github/scripts/check-ai-attribution.mjs --range main..HEAD && commitlint --from main --to HEAD",
+		"prepare": "node .github/scripts/install-hooks.mjs"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"peerDependenciesMeta": {
+		"@earendil-works/pi-coding-agent": {
+			"optional": true
+		}
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.10",
+		"@commitlint/cli": "21.3.0",
+		"@commitlint/config-conventional": "21.3.0",
+		"@earendil-works/pi-coding-agent": "^1.10.0",
+		"@secretlint/secretlint-rule-preset-recommend": "13.1.0",
+		"@types/node": "^24.19.5",
+		"lefthook": "2.3.1",
+		"secretlint": "14.1.0",
+		"typescript": "^7.0.2"
+	}
 }
