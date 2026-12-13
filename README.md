@@ -28,24 +28,11 @@ to `<name>.jsonl`. `<name>` is the [herdr](https://herdr.dev) agent's name, or
 
 A line looks like this (shown wrapped):
 
-```json
-{
-	"at": "2026-12-03T11:00:00.000Z",
-	"agent": "worker-1",
-	"session": "…",
-	"cwd": "/work",
-	"calls": 1,
-	"input": 10,
-	"output": 2,
-	"cacheRead": 0,
-	"cacheWrite": 0,
-	"totalTokens": 12,
-	"cost": 0.5,
-	"context": 10,
-	"models": ["provider/model"],
-	"firstAt": "2026-12-03T10:00:01.000Z",
-	"lastAt": "2026-12-03T10:00:01.000Z"
-}
+```text
+{"at":"2026-12-03T11:00:00.000Z","agent":"worker-1","session":"…","cwd":"/work",
+ "calls":1,"input":10,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":12,
+ "cost":0.5,"context":10,"models":["provider/model"],
+ "firstAt":"2026-12-03T10:00:01.000Z","lastAt":"2026-12-03T10:00:01.000Z"}
 ```
 
 The totals are cumulative, so the last line of each session is its cost. With
