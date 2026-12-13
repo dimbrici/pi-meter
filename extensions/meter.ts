@@ -17,34 +17,34 @@ import { agentName } from "../lib/agent-name.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
 
 export default function (pi: ExtensionAPI) {
-  let name: string | undefined;
-  let last: any;
+	let name: string | undefined;
+	let last: any;
 
-  pi.on("session_start", async (_event: any, ctx: any) => {
-    last = undefined;
-    name = undefined;
-    try {
-      name = agentName() || `session-${ctx.sessionManager.getSessionId()}`;
-    } catch (error: any) {
-      process.stderr.write(`meter: could not name the session: ${error?.message ?? error}\n`);
-    }
-  });
+	pi.on("session_start", async (_event: any, ctx: any) => {
+		last = undefined;
+		name = undefined;
+		try {
+			name = agentName() || `session-${ctx.sessionManager.getSessionId()}`;
+		} catch (error: any) {
+			process.stderr.write(`meter: could not name the session: ${error?.message ?? error}\n`);
+		}
+	});
 
-  pi.on("agent_settled", async (_event: any, ctx: any) => {
-    try {
-      const session = ctx.sessionManager.getSessionId();
-      name ??= agentName() || `session-${session}`;
-      const record = recordMeter({
-        file: meterFile(ctx.cwd, name),
-        entries: ctx.sessionManager.getEntries(),
-        session,
-        agent: name,
-        cwd: ctx.cwd,
-        last,
-      });
-      if (record) last = record;
-    } catch (error: any) {
-      process.stderr.write(`meter: ${error?.message ?? error}\n`);
-    }
-  });
+	pi.on("agent_settled", async (_event: any, ctx: any) => {
+		try {
+			const session = ctx.sessionManager.getSessionId();
+			name ??= agentName() || `session-${session}`;
+			const record = recordMeter({
+				file: meterFile(ctx.cwd, name),
+				entries: ctx.sessionManager.getEntries(),
+				session,
+				agent: name,
+				cwd: ctx.cwd,
+				last,
+			});
+			if (record) last = record;
+		} catch (error: any) {
+			process.stderr.write(`meter: ${error?.message ?? error}\n`);
+		}
+	});
 }
