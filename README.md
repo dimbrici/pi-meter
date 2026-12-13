@@ -28,7 +28,7 @@ to `<name>.jsonl`. `<name>` is the [herdr](https://herdr.dev) agent's name, or
 
 A line looks like this (shown wrapped):
 
-```json
+```text
 {"at":"2026-12-03T11:00:00.000Z","agent":"worker-1","session":"…","cwd":"/work",
  "calls":1,"input":10,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":12,
  "cost":0.5,"context":10,"models":["provider/model"],
@@ -47,11 +47,14 @@ tools and compaction.
 
 ## Develop
 
-No dependencies and no build step. With Node 22.19 or newer:
+No runtime dependencies and no build step. With Node 22.19 or newer:
 
 ```bash
+npm install   # dev tools and git hooks
 npm test
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for hooks, commit rules and releases.
 
 ## License
 

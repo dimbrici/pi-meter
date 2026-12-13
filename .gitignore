@@ -1,2 +1,4 @@
 node_modules/
 .planning/
+*.log
+.DS_Store
