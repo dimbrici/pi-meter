@@ -11,19 +11,14 @@ import factory from "../extensions/meter.ts";
 
 const made = [];
 let root;
-let savedPane;
 
 beforeEach(() => {
 	root = mkdtempSync(join(tmpdir(), "meter-entry-test-"));
 	// A harness project: records go to its .planning/meter/.
 	mkdirSync(join(root, ".planning"));
 	made.push(root);
-	// No herdr pane: the name must fall back to session-<id>.
-	savedPane = process.env.HERDR_PANE_ID;
-	delete process.env.HERDR_PANE_ID;
 });
 after(() => {
-	if (savedPane !== undefined) process.env.HERDR_PANE_ID = savedPane;
 	for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -51,9 +46,12 @@ const call = (at) => ({
 	},
 });
 
-const ctxOf = (entries) => ({ cwd: root, sessionManager: { getEntries: () => entries, getSessionId: () => "abc" } });
-const recordsOf = () =>
-	readFileSync(join(root, ".planning", "meter", "session-abc.jsonl"), "utf8")
+const ctxOf = (entries, sessionName = () => undefined) => ({
+	cwd: root,
+	sessionManager: { getEntries: () => entries, getSessionId: () => "abc", getSessionName: sessionName },
+});
+const recordsOf = (name = "session-abc") =>
+	readFileSync(join(root, ".planning", "meter", `${name}.jsonl`), "utf8")
 		.trim()
 		.split("\n")
 		.map((line) => JSON.parse(line));
@@ -63,7 +61,6 @@ describe("meter entry", () => {
 		const handlers = load();
 		const entries = [call(1_000)];
 		const ctx = ctxOf(entries);
-		await handlers.session_start({}, ctx);
 		await handlers.agent_settled({}, ctx);
 		const [record] = recordsOf();
 		assert.equal(record.session, "abc");
@@ -78,6 +75,22 @@ describe("meter entry", () => {
 		assert.equal(recordsOf().length, 2);
 	});
 
+	test("a named session is recorded under its name, including one given part way", async () => {
+		const handlers = load();
+		const entries = [call(1_000)];
+		let sessionName;
+		const ctx = ctxOf(entries, () => sessionName);
+		await handlers.agent_settled({}, ctx);
+		assert.equal(recordsOf()[0].agent, "session-abc");
+
+		sessionName = "fix login";
+		entries.push(call(2_000));
+		await handlers.agent_settled({}, ctx);
+		const [record] = recordsOf("fix-login");
+		assert.equal(record.agent, "fix login");
+		assert.equal(record.calls, 2);
+	});
+
 	test("a failing session manager never throws out of the handler", async () => {
 		const handlers = load();
 		const ctx = {
@@ -87,9 +100,9 @@ describe("meter entry", () => {
 					throw new Error("boom");
 				},
 				getSessionId: () => "abc",
+				getSessionName: () => undefined,
 			},
 		};
-		await handlers.session_start({}, ctx);
 		await assert.doesNotReject(async () => handlers.agent_settled({}, ctx));
 	});
 });

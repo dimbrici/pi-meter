@@ -19,8 +19,9 @@ pi -e git:github.com/dimbrici/pi-meter
 ## Where the records go
 
 Each time the agent settles, one JSON line with the session's running totals is appended
-to `<name>.jsonl`. `<name>` is the [herdr](https://herdr.dev) agent's name, or
-`session-<id>` without herdr. The folder is the first that applies:
+to `<name>.jsonl`. `<name>` is the session's name in pi (set it with `pi --name` or
+`/name`), or `session-<id>` for a session without one. It needs nothing but pi. The folder
+is the first that applies:
 
 1. `$PI_METER_DIR`, when set;
 2. `<project>/.planning/meter/`, when the project has a `.planning/` folder;
