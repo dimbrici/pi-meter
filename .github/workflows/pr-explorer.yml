@@ -14,4 +14,4 @@ jobs:
   pr-explorer:
     permissions:
       contents: write
-    uses: dimbrici/flowtils/.github/workflows/pr-explorer.yml@9019ef3f20e692acd02a247f27246bde19a6849a # main
+    uses: dimbrici/flowtils/.github/workflows/pr-explorer.yml@30fccf9c5c93755de04398ffce26e9ef853c72b2 # v0.1.0
