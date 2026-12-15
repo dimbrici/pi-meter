@@ -14,4 +14,4 @@ jobs:
   pr-explorer:
     permissions:
       contents: write
-    uses: dimbrici/flowtils/.github/workflows/pr-explorer.yml@d392671fd415d948b760ad995f9b218218fc4417 # feat/pr-explorer-workflow; pin the merge commit once flowtils#8 lands
+    uses: dimbrici/flowtils/.github/workflows/pr-explorer.yml@9019ef3f20e692acd02a247f27246bde19a6849a # main
