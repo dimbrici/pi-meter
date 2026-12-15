@@ -1,104 +1,17 @@
 name: PR explorer
 
-# A pull request can come with an interactive page that explains it. The pages live on the
-# gh-pages branch, one folder per pull request, and GitHub Pages serves them at
-#   https://<owner>.github.io/<repo>/pr-<number>/
-#
-# - Publish: if the pull request has .pr-explorer/index.html, its folder is copied to
-#   pr-<number>/ on every push. Without that file nothing happens, so a page can also be
-#   put on gh-pages by hand.
-# - Clean up: when the pull request is closed or merged, pr-<number>/ is removed, so a page
-#   never outlives its pull request.
-#
-# Same-repository branches only: a fork's pull request gets no write token. Nothing from the
-# pull request is run; the workflow only copies files.
+# Interactive pages for pull requests, served by GitHub Pages at
+#   https://dimbrici.github.io/pi-meter/pr-<number>/
+# The logic lives in dimbrici/flowtils. A pull request with .pr-explorer/index.html gets
+# its page published on every push; the page is removed when the pull request closes.
 on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
 
 permissions: {}
 
-# One writer at a time, so two pull requests cannot race on the gh-pages branch.
-concurrency:
-  group: pr-explorer-pages
-  cancel-in-progress: false
-
 jobs:
-  publish:
-    if: >-
-      github.event.action != 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+  pr-explorer:
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: source
-          persist-credentials: false
-      - name: Look for an explorer page
-        id: find
-        run: |
-          if [ -f source/.pr-explorer/index.html ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No .pr-explorer/index.html in this pull request; nothing to publish."
-          fi
-      - if: steps.find.outputs.found == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: gh-pages
-          path: pages
-          persist-credentials: false
-      - name: Copy the page to pr-<number>/
-        if: steps.find.outputs.found == 'true'
-        env:
-          PR: ${{ github.event.pull_request.number }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "not a pull request number: $PR"; exit 1; }
-          rm -rf "pages/pr-$PR"
-          mkdir -p "pages/pr-$PR"
-          cp -R source/.pr-explorer/. "pages/pr-$PR/"
-          cd pages
-          git add "pr-$PR"
-          if git diff --cached --quiet; then
-            echo "The page for pull request $PR is already up to date."
-            exit 0
-          fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "chore: publish the explorer for pull request $PR"
-          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          echo "::add-mask::$AUTH"
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" push origin gh-pages
-          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-          echo "Published: https://${OWNER}.github.io/${GITHUB_REPOSITORY#*/}/pr-$PR/" >> "$GITHUB_STEP_SUMMARY"
-
-  cleanup:
-    if: >-
-      github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: gh-pages
-          persist-credentials: false
-      - name: Remove pr-<number>/
-        env:
-          PR: ${{ github.event.pull_request.number }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "not a pull request number: $PR"; exit 1; }
-          git rm -r -q --ignore-unmatch "pr-$PR"
-          if git diff --cached --quiet; then
-            echo "No page for pull request $PR."
-            exit 0
-          fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "chore: remove the explorer for pull request $PR"
-          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          echo "::add-mask::$AUTH"
-          git -c http.extraheader="AUTHORIZATION: basic $AUTH" push origin gh-pages
+    uses: dimbrici/flowtils/.github/workflows/pr-explorer.yml@d392671fd415d948b760ad995f9b218218fc4417 # feat/pr-explorer-workflow; pin the merge commit once flowtils#8 lands
