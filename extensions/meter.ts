@@ -3,8 +3,8 @@
  *
  * Each time the agent settles it appends the session's running totals (calls, tokens,
  * dollars, context size, models) to a JSON-lines file, <agent name>.jsonl: see meterFile
- * in ../lib/meter.mjs for where. The name is the herdr agent's, or session-<id> without
- * herdr.
+ * in ../lib/meter.mjs for where. The name is pi's session name (`pi --name`, `/name`),
+ * or session-<id> for a session without one.
  *
  * Opt-in step spans (see ../lib/spans.mjs): with PI_METER_SPANS_DIR set, or a meter-spans
  * folder in the pi agent dir, it also appends one span per finished step (session, agent
@@ -21,12 +21,11 @@ import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-import { agentName } from "../lib/agent-name.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
 import { agentDir, createTracer, spansDir } from "../lib/spans.mjs";
 
 export default function (pi: ExtensionAPI) {
-	let name: string | undefined;
+	// The last record written, so that a turn with nothing new writes nothing.
 	let last: any;
 
 	// Spans are decided once, when pi loads the extension. The variable is set for the
@@ -47,12 +46,6 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event: any, ctx: any) => {
 		last = undefined;
-		name = undefined;
-		try {
-			name = agentName() || `session-${ctx.sessionManager.getSessionId()}`;
-		} catch (error: any) {
-			process.stderr.write(`meter: could not name the session: ${error?.message ?? error}\n`);
-		}
 		if (!dir) return;
 		try {
 			const session = ctx.sessionManager.getSessionId();
@@ -63,7 +56,10 @@ export default function (pi: ExtensionAPI) {
 				now: Date.now,
 				newId: (bytes: number) => randomBytes(bytes).toString("hex"),
 			});
-			tracer.sessionStart({ sessionId: session, name: name ?? `session-${session}`, cwd: ctx.cwd });
+			// The session span is written once, so it carries the name the session has now; a later
+			// rename shows in the records, which read the name every time.
+			const name = ctx.sessionManager.getSessionName?.() || `session-${session}`;
+			tracer.sessionStart({ sessionId: session, name, cwd: ctx.cwd });
 		} catch (error: any) {
 			tracer = null;
 			process.stderr.write(`meter: spans are off for this session: ${error?.message ?? error}\n`);
@@ -73,7 +69,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_settled", async (_event: any, ctx: any) => {
 		try {
 			const session = ctx.sessionManager.getSessionId();
-			name ??= agentName() || `session-${session}`;
+			// Read every time: a session can be named or renamed part way.
+			const name = ctx.sessionManager.getSessionName() || `session-${session}`;
 			const record = recordMeter({
 				file: meterFile(ctx.cwd, name),
 				entries: ctx.sessionManager.getEntries(),
