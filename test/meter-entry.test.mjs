@@ -3,7 +3,7 @@
 // directory, removed afterwards.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, describe, test } from "node:test";
@@ -108,33 +108,50 @@ describe("meter entry", () => {
 });
 
 describe("meter entry: step spans", () => {
-	const spanFiles = (dir) => readdirSync(dir).filter((name) => name.endsWith(".spans.jsonl"));
+	const spanFiles = (dir) => (existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".otlp.jsonl")) : []);
+	/** Each file line is one ExportTraceServiceRequest; these are the spans in all of them. */
 	const spansIn = (dir) =>
 		spanFiles(dir).flatMap((name) =>
 			readFileSync(join(dir, name), "utf8")
 				.trim()
 				.split("\n")
-				.map((line) => JSON.parse(line)),
+				.flatMap((line) => JSON.parse(line).resourceSpans[0].scopeSpans[0].spans),
 		);
-	let savedDir;
-	let savedAgentDir;
+	const attrOf = (span, key) => {
+		const value = span.attributes.find((a) => a.key === key)?.value;
+		return value && Object.values(value)[0];
+	};
+	const ENV = [
+		"PI_METER_SPANS_DIR",
+		"PI_CODING_AGENT_DIR",
+		"TRACEPARENT",
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_HEADERS",
+		"OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+		"OTEL_SERVICE_NAME",
+	];
+	let saved;
+	let savedFetch;
+	let savedLookup;
 
 	beforeEach(() => {
-		savedDir = process.env.PI_METER_SPANS_DIR;
-		savedAgentDir = process.env.PI_CODING_AGENT_DIR;
-		delete process.env.PI_METER_SPANS_DIR;
+		saved = Object.fromEntries(ENV.map((key) => [key, process.env[key]]));
+		savedFetch = globalThis.fetch;
+		savedLookup = globalThis[Symbol.for("pi-meter.traceparent")];
+		for (const key of ENV) delete process.env[key];
 		// An empty agent dir, so a spans folder on this machine cannot turn spans on.
 		process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "meter-agent-"));
 		made.push(process.env.PI_CODING_AGENT_DIR);
 	});
 	afterEach(() => {
-		for (const [key, value] of [
-			["PI_METER_SPANS_DIR", savedDir],
-			["PI_CODING_AGENT_DIR", savedAgentDir],
-		]) {
+		for (const [key, value] of Object.entries(saved)) {
 			if (value === undefined) delete process.env[key];
 			else process.env[key] = value;
 		}
+		globalThis.fetch = savedFetch;
+		if (savedLookup === undefined) delete globalThis[Symbol.for("pi-meter.traceparent")];
+		else globalThis[Symbol.for("pi-meter.traceparent")] = savedLookup;
 	});
 
 	test("spans are off by default: only the two meter handlers, no span file", async () => {
@@ -143,7 +160,7 @@ describe("meter entry: step spans", () => {
 		assert.equal(process.env.PI_METER_SPANS_DIR, undefined);
 	});
 
-	test("PI_METER_SPANS_DIR turns spans on and writes one file per session", async () => {
+	test("PI_METER_SPANS_DIR turns spans on and writes one .otlp.jsonl file per process and session", async () => {
 		const dir = join(root, "spans");
 		process.env.PI_METER_SPANS_DIR = dir;
 		const handlers = load();
@@ -172,15 +189,15 @@ describe("meter entry: step spans", () => {
 		await handlers.agent_end({});
 		await handlers.session_shutdown({});
 		const [file] = spanFiles(dir);
-		assert.match(file, new RegExp(`^${process.pid}-abc\\.spans\\.jsonl$`));
+		assert.match(file, new RegExp(`^${process.pid}-abc\\.otlp\\.jsonl$`));
 		const spans = spansIn(dir);
 		assert.deepEqual(
-			spans.map((span) => span.kind),
+			spans.map((span) => attrOf(span, "pi_meter.step")),
 			["tool", "turn", "agent", "session"],
 		);
-		assert.equal(spans[0].attrs.is_error, true);
+		assert.equal(attrOf(spans[0], "error.type"), "tool_error");
 		assert.equal(
-			spans[3].attrs.agent,
+			attrOf(spans[3], "gen_ai.agent.name"),
 			"session-abc",
 			"the span agent is the session name, or session-<id> without one",
 		);
@@ -193,8 +210,8 @@ describe("meter entry: step spans", () => {
 		await handlers.session_start({}, ctx);
 		await handlers.session_shutdown({});
 		const [span] = spansIn(join(root, "spans"));
-		assert.equal(span.name, "worker-1");
-		assert.equal(span.attrs.agent, "worker-1");
+		assert.equal(span.name, "invoke_agent worker-1");
+		assert.equal(attrOf(span, "gen_ai.agent.name"), "worker-1");
 	});
 
 	test("the meter's own record is still written when spans are on", async () => {
@@ -211,6 +228,96 @@ describe("meter entry: step spans", () => {
 		mkdirSync(dir);
 		load();
 		assert.equal(process.env.PI_METER_SPANS_DIR, dir);
+	});
+
+	test("TRACEPARENT in the environment makes the session join that trace", async () => {
+		process.env.PI_METER_SPANS_DIR = join(root, "spans");
+		process.env.TRACEPARENT = `00-${"b".repeat(32)}-${"c".repeat(16)}-01`;
+		const handlers = load();
+		await handlers.session_start({}, ctxOf([call(1_000)]));
+		await handlers.session_shutdown({});
+		const [span] = spansIn(join(root, "spans"));
+		assert.equal(span.traceId, "b".repeat(32));
+		assert.equal(span.parentSpanId, "c".repeat(16));
+	});
+
+	describe("with an OTLP endpoint", () => {
+		const run = async (handlers) => {
+			await handlers.session_start({}, ctxOf([call(1_000)]));
+			await handlers.agent_start({});
+			await handlers.tool_execution_start({ toolCallId: "c1", toolName: "bash" });
+			await handlers.tool_execution_end({ toolCallId: "c1", isError: false });
+			await handlers.agent_end({});
+			await handlers.session_shutdown({});
+		};
+
+		test("spans are POSTed to <endpoint>/v1/traces at session_shutdown, with the headers, and no file is written", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = dir;
+			process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:5000/";
+			process.env.OTEL_EXPORTER_OTLP_HEADERS = "x-mlflow-experiment-id=1";
+			const posts = [];
+			globalThis.fetch = async (url, init) => {
+				posts.push({ url, init });
+				return { ok: true, status: 200 };
+			};
+			await run(load());
+			assert.ok(posts.length >= 1);
+			for (const post of posts) {
+				assert.equal(post.url, "http://127.0.0.1:5000/v1/traces");
+				assert.equal(post.init.headers["x-mlflow-experiment-id"], "1");
+				assert.equal(post.init.headers["content-type"], "application/json");
+			}
+			const sent = posts.flatMap((p) => JSON.parse(p.init.body).resourceSpans[0].scopeSpans[0].spans);
+			assert.deepEqual(
+				sent.map((span) => span.name),
+				["execute_tool bash", "agent run", "invoke_agent session-abc"],
+			);
+			assert.deepEqual(spanFiles(dir), [], "nothing on disk when the POST succeeds");
+		});
+
+		test("a failed POST keeps the spans in the file and reports on stderr", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = dir;
+			process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:5000";
+			globalThis.fetch = async () => ({ ok: false, status: 500 });
+			const written = [];
+			const realWrite = process.stderr.write;
+			process.stderr.write = (chunk) => {
+				written.push(String(chunk));
+				return true;
+			};
+			try {
+				await run(load());
+			} finally {
+				process.stderr.write = realWrite;
+			}
+			assert.equal(spansIn(dir).length, 3);
+			assert.ok(written.some((line) => /^meter: span export failed, kept in .*\.otlp\.jsonl: .*500/.test(line)));
+		});
+	});
+
+	test("the traceparent lookup names an open tool call, and is null once the session is over", async () => {
+		process.env.PI_METER_SPANS_DIR = join(root, "spans");
+		const handlers = load();
+		const lookup = globalThis[Symbol.for("pi-meter.traceparent")];
+		assert.equal(typeof lookup, "function");
+		assert.equal(lookup("c1"), null, "before the session starts");
+		await handlers.session_start({}, ctxOf([call(1_000)]));
+		await handlers.tool_execution_start({ toolCallId: "c1", toolName: "dispatch" });
+		const value = lookup("c1");
+		assert.match(value, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+		await handlers.tool_execution_end({ toolCallId: "c1", isError: false });
+		await handlers.session_shutdown({});
+		const tool = spansIn(join(root, "spans")).find((span) => span.name === "execute_tool dispatch");
+		assert.equal(value.split("-")[2], tool.spanId);
+		assert.equal(lookup("c1"), null, "after shutdown");
+	});
+
+	test("with spans off nothing is published", async () => {
+		delete globalThis[Symbol.for("pi-meter.traceparent")];
+		load();
+		assert.equal(globalThis[Symbol.for("pi-meter.traceparent")], undefined);
 	});
 
 	test("an unwritable spans folder switches spans off for the session and never throws", async () => {
