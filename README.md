@@ -136,13 +136,23 @@ open when a session shuts down are written with `pi_meter.closed_at_shutdown=tru
 
 ### Joining a trace
 
-If the process has a valid `TRACEPARENT` (W3C trace context), the session joins that trace:
-it takes the trace id and its span becomes a child of the given span id.
+One folder is one trial, and its `trace-context` file holds the trial's trace context (a W3C
+traceparent). Every pi-meter writing into the folder joins that trace, and no other program
+needs to know about pi-meter. The folder's `trace-context` wins. Without one, the first session
+writes one naming its own session span, so every later session in the folder joins its trace as
+a child of that session.
 
-Other pi extensions can hand a worker the id of the tool call that started it. With spans on,
-`globalThis[Symbol.for("pi-meter.traceparent")]` is a function `(toolCallId) => string | null`
-that returns a traceparent naming that open tool call's span (the session span for an unknown
-call), or `null` once the session is over. Pass it to the worker as `TRACEPARENT`.
+A program that opens a trial, such as an eval runner, can write the file first with its own
+root span, so every session hangs under it:
+
+```bash
+printf '00-%s-%s-01\n' "$TRACE_ID" "$ROOT_SPAN_ID" > "$PI_METER_SPANS_DIR/trace-context"
+```
+
+A valid `TRACEPARENT` in the environment is used only when the folder has no `trace-context`
+yet: the session takes its trace id and becomes a child of the given span id, and the file it
+then writes carries that trace id. Limit: if two sessions start at the same instant, the one
+that loses the exclusive create of the file keeps its own trace.
 
 Spans only observe. They add no tool, no message and no prompt change, they limit nothing,
 and a failure recording them turns spans off for that session and never reaches it. The

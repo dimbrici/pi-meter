@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import { exportRequest, formatTraceparent } from "../lib/otlp.mjs";
-import { agentDir, createTracer, spansDir } from "../lib/spans.mjs";
+import { agentDir, claimTrialContext, createTracer, readTrialContext, spansDir, TRIAL_CONTEXT } from "../lib/spans.mjs";
 
 /** A tracer with a clock we move by hand and ids that count up: 0..01, 0..02, ... */
 function rig(extra = {}) {
@@ -364,34 +364,79 @@ describe("shutdown with spans still open", () => {
 	});
 });
 
-describe("traceparentFor", () => {
-	const idOf = (value) => value.split("-")[2];
+describe("sessionTraceparent", () => {
 	test("is null before sessionStart and after shutdown", () => {
 		const r = rig();
-		assert.equal(r.tracer.traceparentFor("c1"), null);
+		assert.equal(r.tracer.sessionTraceparent(), null);
 		r.tracer.sessionStart({ sessionId: "s" });
-		assert.notEqual(r.tracer.traceparentFor("c1"), null);
+		assert.notEqual(r.tracer.sessionTraceparent(), null);
 		r.tracer.shutdown();
-		assert.equal(r.tracer.traceparentFor("c1"), null);
+		assert.equal(r.tracer.sessionTraceparent(), null);
 	});
-	test("names the open tool call's span, or the session's for an unknown call", () => {
+	test("names the session span", () => {
 		const r = rig();
 		r.tracer.sessionStart({ sessionId: "s", name: "w" });
-		r.tracer.toolStart({ toolCallId: "c1", toolName: "dispatch" });
-		const forTool = r.tracer.traceparentFor("c1");
-		const forUnknown = r.tracer.traceparentFor("nope");
-		assert.match(forTool, /^00-a{32}-[0-9a-f]{16}-01$/);
-		assert.notEqual(idOf(forTool), idOf(forUnknown));
-		r.tracer.toolEnd({ toolCallId: "c1" });
+		const value = r.tracer.sessionTraceparent();
+		assert.match(value, /^00-a{32}-[0-9a-f]{16}-01$/);
 		r.tracer.shutdown();
-		const spans = r.spans();
-		assert.equal(idOf(forTool), byName(spans, "execute_tool dispatch").spanId);
-		assert.equal(idOf(forUnknown), byName(spans, "invoke_agent w").spanId);
+		assert.equal(value.split("-")[2], byName(r.spans(), "invoke_agent w").spanId);
 	});
-	test("uses an adopted trace id", () => {
+	test("carries an inherited trace id", () => {
 		const r = rig({ traceparent: formatTraceparent("b".repeat(32), "c".repeat(16)) });
 		r.tracer.sessionStart({ sessionId: "s" });
-		assert.ok(r.tracer.traceparentFor("x").startsWith(`00-${"b".repeat(32)}-`));
+		assert.ok(r.tracer.sessionTraceparent().startsWith(`00-${"b".repeat(32)}-`));
+	});
+});
+
+describe("readTrialContext", () => {
+	const value = formatTraceparent("b".repeat(32), "c".repeat(16));
+	test("reads <dir>/trace-context", () => {
+		let asked;
+		const got = readTrialContext("/spans", (path) => {
+			asked = path;
+			return value;
+		});
+		assert.equal(got, value);
+		assert.equal(asked, join("/spans", TRIAL_CONTEXT));
+		assert.equal(TRIAL_CONTEXT, "trace-context");
+	});
+	test("trims the content", () => {
+		assert.equal(
+			readTrialContext("/spans", () => `  ${value}\n`),
+			value,
+		);
+	});
+	test("invalid content gives null", () => {
+		for (const text of ["junk", "", "\n", `00-${"0".repeat(32)}-${"c".repeat(16)}-01`]) {
+			assert.equal(
+				readTrialContext("/spans", () => text),
+				null,
+				text,
+			);
+		}
+	});
+	test("a read error gives null", () => {
+		assert.equal(
+			readTrialContext("/spans", () => {
+				throw new Error("ENOENT");
+			}),
+			null,
+		);
+	});
+});
+
+describe("claimTrialContext", () => {
+	test("writes the value and a newline with createExclusive, and returns true", () => {
+		const calls = [];
+		const ok = claimTrialContext("/spans", "00-x", (path, text) => calls.push([path, text]));
+		assert.equal(ok, true);
+		assert.deepEqual(calls, [[join("/spans", TRIAL_CONTEXT), "00-x\n"]]);
+	});
+	test("returns false, without throwing, when createExclusive throws", () => {
+		const ok = claimTrialContext("/spans", "00-x", () => {
+			throw new Error("EEXIST");
+		});
+		assert.equal(ok, false);
 	});
 });
 

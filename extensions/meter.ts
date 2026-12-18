@@ -12,13 +12,16 @@
  * OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, with
  * OTEL_EXPORTER_OTLP_HEADERS), sent when the agent run ends and at shutdown; without an
  * endpoint, or when a send fails, they are appended to <dir>/<pid>-<session id>.otlp.jsonl,
- * one ExportTraceServiceRequest per line. A TRACEPARENT in the environment makes the
- * session join that trace. Off by default: nothing extra is registered and no file is written.
+ * one ExportTraceServiceRequest per line. Off by default: nothing extra is registered and
+ * no file is written.
  *
- * For other extensions, with spans on: globalThis[Symbol.for("pi-meter.traceparent")] is a
- * function (toolCallId) => traceparent string | null. It names the open tool call's span
- * (the session span for an unknown call), and is null after shutdown, so a dispatch tool can
- * hand a worker the id of the call that started it, as the worker's TRACEPARENT.
+ * One folder is one trial, and its trace-context file holds the trial's trace context, so
+ * every session in the folder joins one trace and no other program needs to know about
+ * pi-meter. The file wins. Without one, the first session writes one naming its own session
+ * span, so later sessions become children of that session. A TRACEPARENT in the environment
+ * is used only while the folder has no trace-context (the claimed file then carries its trace
+ * id). An eval runner can write the file first, with its own root span. Two sessions starting
+ * at the same instant: the one that loses the exclusive create keeps its own trace.
  *
  * The model never sees it: no tool, no message, no prompt change. Nothing is limited by
  * it either; it only records. A problem here is written to stderr at most and never
@@ -26,14 +29,14 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { createSink } from "../lib/export.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
 import { headersFrom, serviceName, tracesUrl } from "../lib/otlp.mjs";
-import { agentDir, createTracer, spansDir } from "../lib/spans.mjs";
+import { agentDir, claimTrialContext, createTracer, readTrialContext, spansDir } from "../lib/spans.mjs";
 
 export default function (pi: ExtensionAPI) {
 	// The last record written, so that a turn with nothing new writes nothing.
@@ -45,10 +48,6 @@ export default function (pi: ExtensionAPI) {
 	if (dir) process.env.PI_METER_SPANS_DIR = dir;
 	let tracer: any = null;
 	let sink: any = null;
-	if (dir) {
-		(globalThis as any)[Symbol.for("pi-meter.traceparent")] = (toolCallId: string) =>
-			tracer?.traceparentFor(toolCallId) ?? null;
-	}
 
 	/** Run a tracer call; on any error stop spans for this session and carry on. */
 	const guard = (fn: (t: any) => void) => {
@@ -77,16 +76,23 @@ export default function (pi: ExtensionAPI) {
 				fetch: (url: string, init: any) => globalThis.fetch(url, init),
 				onError: (message: string) => process.stderr.write(`meter: span export failed, kept in ${file}: ${message}\n`),
 			});
+			// The folder's trace-context wins over an inherited TRACEPARENT.
+			const fromTrial = readTrialContext(dir, (p: string) => readFileSync(p, "utf8"));
 			tracer = createTracer({
 				write: (span: unknown) => sink.add(span),
 				now: Date.now,
 				newId: (bytes: number) => randomBytes(bytes).toString("hex"),
-				traceparent: process.env.TRACEPARENT,
+				traceparent: fromTrial ?? process.env.TRACEPARENT,
 			});
 			// The session span is written once, so it carries the name the session has now; a later
 			// rename shows in the records, which read the name every time.
 			const name = ctx.sessionManager.getSessionName?.() || `session-${session}`;
 			tracer.sessionStart({ sessionId: session, name, cwd: ctx.cwd });
+			// No trial context yet: this session starts it, so later sessions hang under it.
+			if (!fromTrial)
+				claimTrialContext(dir, tracer.sessionTraceparent(), (p: string, t: string) =>
+					writeFileSync(p, t, { flag: "wx" }),
+				);
 		} catch (error: any) {
 			tracer = null;
 			process.stderr.write(`meter: spans are off for this session: ${error?.message ?? error}\n`);

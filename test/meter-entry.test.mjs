@@ -133,12 +133,10 @@ describe("meter entry: step spans", () => {
 	];
 	let saved;
 	let savedFetch;
-	let savedLookup;
 
 	beforeEach(() => {
 		saved = Object.fromEntries(ENV.map((key) => [key, process.env[key]]));
 		savedFetch = globalThis.fetch;
-		savedLookup = globalThis[Symbol.for("pi-meter.traceparent")];
 		for (const key of ENV) delete process.env[key];
 		// An empty agent dir, so a spans folder on this machine cannot turn spans on.
 		process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "meter-agent-"));
@@ -150,8 +148,6 @@ describe("meter entry: step spans", () => {
 			else process.env[key] = value;
 		}
 		globalThis.fetch = savedFetch;
-		if (savedLookup === undefined) delete globalThis[Symbol.for("pi-meter.traceparent")];
-		else globalThis[Symbol.for("pi-meter.traceparent")] = savedLookup;
 	});
 
 	test("spans are off by default: only the two meter handlers, no span file", async () => {
@@ -297,27 +293,67 @@ describe("meter entry: step spans", () => {
 		});
 	});
 
-	test("the traceparent lookup names an open tool call, and is null once the session is over", async () => {
-		process.env.PI_METER_SPANS_DIR = join(root, "spans");
-		const handlers = load();
-		const lookup = globalThis[Symbol.for("pi-meter.traceparent")];
-		assert.equal(typeof lookup, "function");
-		assert.equal(lookup("c1"), null, "before the session starts");
-		await handlers.session_start({}, ctxOf([call(1_000)]));
-		await handlers.tool_execution_start({ toolCallId: "c1", toolName: "dispatch" });
-		const value = lookup("c1");
-		assert.match(value, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-		await handlers.tool_execution_end({ toolCallId: "c1", isError: false });
-		await handlers.session_shutdown({});
-		const tool = spansIn(join(root, "spans")).find((span) => span.name === "execute_tool dispatch");
-		assert.equal(value.split("-")[2], tool.spanId);
-		assert.equal(lookup("c1"), null, "after shutdown");
-	});
+	describe("the trial's trace context", () => {
+		const ctxFor = (id) => ({
+			cwd: root,
+			sessionManager: { getEntries: () => [call(1_000)], getSessionId: () => id, getSessionName: () => undefined },
+		});
+		const session = async (id) => {
+			const handlers = load();
+			await handlers.session_start({}, ctxFor(id));
+			await handlers.session_shutdown({});
+		};
+		const sessionSpan = (dir, id) =>
+			spansIn(dir).find(
+				(span) => span.name.startsWith("invoke_agent") && attrOf(span, "gen_ai.conversation.id") === id,
+			);
 
-	test("with spans off nothing is published", async () => {
-		delete globalThis[Symbol.for("pi-meter.traceparent")];
-		load();
-		assert.equal(globalThis[Symbol.for("pi-meter.traceparent")], undefined);
+		test("the first session writes trace-context naming its own session span, which has no parent", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = dir;
+			await session("one");
+			const span = sessionSpan(dir, "one");
+			assert.equal("parentSpanId" in span, false);
+			assert.equal(readFileSync(join(dir, "trace-context"), "utf8"), `00-${span.traceId}-${span.spanId}-01\n`);
+		});
+
+		test("a later session in the folder joins that trace under the first session, and the file is unchanged", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = dir;
+			await session("one");
+			const before = readFileSync(join(dir, "trace-context"), "utf8");
+			await session("two");
+			const first = sessionSpan(dir, "one");
+			const second = sessionSpan(dir, "two");
+			assert.equal(second.traceId, first.traceId);
+			assert.equal(second.parentSpanId, first.spanId);
+			for (const span of spansIn(dir)) assert.equal(span.traceId, first.traceId);
+			assert.equal(readFileSync(join(dir, "trace-context"), "utf8"), before);
+		});
+
+		test("a trace-context already in the folder wins over TRACEPARENT", async () => {
+			const dir = join(root, "spans");
+			mkdirSync(dir);
+			process.env.PI_METER_SPANS_DIR = dir;
+			writeFileSync(join(dir, "trace-context"), `00-${"a".repeat(32)}-${"b".repeat(16)}-01\n`);
+			process.env.TRACEPARENT = `00-${"d".repeat(32)}-${"e".repeat(16)}-01`;
+			await session("one");
+			const span = sessionSpan(dir, "one");
+			assert.equal(span.traceId, "a".repeat(32));
+			assert.equal(span.parentSpanId, "b".repeat(16));
+			assert.equal(readFileSync(join(dir, "trace-context"), "utf8"), `00-${"a".repeat(32)}-${"b".repeat(16)}-01\n`);
+		});
+
+		test("TRACEPARENT is used when the folder has no trace-context, and the claimed file carries its trace id", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = dir;
+			process.env.TRACEPARENT = `00-${"d".repeat(32)}-${"e".repeat(16)}-01`;
+			await session("one");
+			const span = sessionSpan(dir, "one");
+			assert.equal(span.traceId, "d".repeat(32));
+			assert.equal(span.parentSpanId, "e".repeat(16));
+			assert.equal(readFileSync(join(dir, "trace-context"), "utf8"), `00-${"d".repeat(32)}-${span.spanId}-01\n`);
+		});
 	});
 
 	test("an unwritable spans folder switches spans off for the session and never throws", async () => {
