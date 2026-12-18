@@ -20,8 +20,8 @@
  * pi-meter. The file wins. Without one, the first session writes one naming its own session
  * span, so later sessions become children of that session. A TRACEPARENT in the environment
  * is used only while the folder has no trace-context (the claimed file then carries its trace
- * id). An eval runner can write the file first, with its own root span. Two sessions starting
- * at the same instant: the one that loses the exclusive create keeps its own trace.
+ * id). An eval runner can write the file first, with its own root span. A session claims the
+ * folder before reading it, so two sessions starting together still end up in one trace.
  *
  * The model never sees it: no tool, no message, no prompt change. Nothing is limited by
  * it either; it only records. A problem here is written to stderr at most and never
@@ -29,14 +29,29 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { createSink } from "../lib/export.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
 import { headersFrom, serviceName, tracesUrl } from "../lib/otlp.mjs";
-import { agentDir, claimTrialContext, createTracer, readTrialContext, spansDir } from "../lib/spans.mjs";
+import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
+
+/**
+ * Create `path` holding `text`, or throw if it exists. The text is written to a temporary
+ * file first and then hard-linked into place, which fails when the name is taken, so no
+ * reader can ever see the file half written.
+ */
+function createComplete(path: string, text: string) {
+	const temp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	writeFileSync(temp, text);
+	try {
+		linkSync(temp, path);
+	} finally {
+		rmSync(temp, { force: true });
+	}
+}
 
 export default function (pi: ExtensionAPI) {
 	// The last record written, so that a turn with nothing new writes nothing.
@@ -76,23 +91,21 @@ export default function (pi: ExtensionAPI) {
 				fetch: (url: string, init: any) => globalThis.fetch(url, init),
 				onError: (message: string) => process.stderr.write(`meter: span export failed, kept in ${file}: ${message}\n`),
 			});
-			// The folder's trace-context wins over an inherited TRACEPARENT.
-			const fromTrial = readTrialContext(dir, (p: string) => readFileSync(p, "utf8"));
-			tracer = createTracer({
-				write: (span: unknown) => sink.add(span),
-				now: Date.now,
-				newId: (bytes: number) => randomBytes(bytes).toString("hex"),
-				traceparent: fromTrial ?? process.env.TRACEPARENT,
+			// Claim the trial folder or join the session that did (see joinTrial). The folder's
+			// trace-context wins over an inherited TRACEPARENT.
+			const newId = (bytes: number) => randomBytes(bytes).toString("hex");
+			const trial = joinTrial({
+				dir,
+				inherited: process.env.TRACEPARENT,
+				newId,
+				createExclusive: createComplete,
+				readFile: (p: string) => readFileSync(p, "utf8"),
 			});
+			tracer = createTracer({ write: (span: unknown) => sink.add(span), now: Date.now, newId, ...trial });
 			// The session span is written once, so it carries the name the session has now; a later
 			// rename shows in the records, which read the name every time.
 			const name = ctx.sessionManager.getSessionName?.() || `session-${session}`;
 			tracer.sessionStart({ sessionId: session, name, cwd: ctx.cwd });
-			// No trial context yet: this session starts it, so later sessions hang under it.
-			if (!fromTrial)
-				claimTrialContext(dir, tracer.sessionTraceparent(), (p: string, t: string) =>
-					writeFileSync(p, t, { flag: "wx" }),
-				);
 		} catch (error: any) {
 			tracer = null;
 			process.stderr.write(`meter: spans are off for this session: ${error?.message ?? error}\n`);

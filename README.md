@@ -151,8 +151,18 @@ printf '00-%s-%s-01\n' "$TRACE_ID" "$ROOT_SPAN_ID" > "$PI_METER_SPANS_DIR/trace-
 
 A valid `TRACEPARENT` in the environment is used only when the folder has no `trace-context`
 yet: the session takes its trace id and becomes a child of the given span id, and the file it
-then writes carries that trace id. Limit: if two sessions start at the same instant, the one
-that loses the exclusive create of the file keeps its own trace.
+then writes carries that trace id.
+
+Each session claims the folder before it reads it: it writes its own `trace-context` to a
+temporary file and hard-links it into place, which fails if the name is taken. So when two
+sessions start at the same instant, exactly one claim succeeds and the other joins it, and no
+session ever reads a half-written file.
+
+This only assumes that every session of a trial sees the same folder, not how they were
+started. Sessions in terminal panes, child processes (which inherit `PI_METER_SPANS_DIR`) and
+containers with the folder mounted all join one trace. A session that cannot see the folder,
+on another machine for example, starts its own trace unless whoever starts it passes a
+`TRACEPARENT`.
 
 Spans only observe. They add no tool, no message and no prompt change, they limit nothing,
 and a failure recording them turns spans off for that session and never reaches it. The

@@ -331,6 +331,19 @@ describe("meter entry: step spans", () => {
 			assert.equal(readFileSync(join(dir, "trace-context"), "utf8"), before);
 		});
 
+		test("claiming the folder leaves no temporary file behind", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = dir;
+			await session("one");
+			await session("two");
+			const names = readdirSync(dir);
+			assert.ok(names.includes("trace-context"));
+			assert.deepEqual(
+				names.filter((name) => name.endsWith(".tmp")),
+				[],
+			);
+		});
+
 		test("a trace-context already in the folder wins over TRACEPARENT", async () => {
 			const dir = join(root, "spans");
 			mkdirSync(dir);

@@ -8,7 +8,15 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import { exportRequest, formatTraceparent } from "../lib/otlp.mjs";
-import { agentDir, claimTrialContext, createTracer, readTrialContext, spansDir, TRIAL_CONTEXT } from "../lib/spans.mjs";
+import {
+	agentDir,
+	claimTrialContext,
+	createTracer,
+	joinTrial,
+	readTrialContext,
+	spansDir,
+	TRIAL_CONTEXT,
+} from "../lib/spans.mjs";
 
 /** A tracer with a clock we move by hand and ids that count up: 0..01, 0..02, ... */
 function rig(extra = {}) {
@@ -364,27 +372,94 @@ describe("shutdown with spans still open", () => {
 	});
 });
 
-describe("sessionTraceparent", () => {
-	test("is null before sessionStart and after shutdown", () => {
-		const r = rig();
-		assert.equal(r.tracer.sessionTraceparent(), null);
-		r.tracer.sessionStart({ sessionId: "s" });
-		assert.notEqual(r.tracer.sessionTraceparent(), null);
-		r.tracer.shutdown();
-		assert.equal(r.tracer.sessionTraceparent(), null);
-	});
-	test("names the session span", () => {
-		const r = rig();
+describe("preset ids", () => {
+	test("traceId and sessionSpanId, when given, name the trace and the session span", () => {
+		const r = rig({ traceId: "e".repeat(32), sessionSpanId: "f".repeat(16) });
 		r.tracer.sessionStart({ sessionId: "s", name: "w" });
-		const value = r.tracer.sessionTraceparent();
-		assert.match(value, /^00-a{32}-[0-9a-f]{16}-01$/);
 		r.tracer.shutdown();
-		assert.equal(value.split("-")[2], byName(r.spans(), "invoke_agent w").spanId);
+		const [span] = r.spans();
+		assert.equal(span.traceId, "e".repeat(32));
+		assert.equal(span.spanId, "f".repeat(16));
 	});
-	test("carries an inherited trace id", () => {
-		const r = rig({ traceparent: formatTraceparent("b".repeat(32), "c".repeat(16)) });
+	test("a valid traceparent still wins over a preset traceId", () => {
+		const r = rig({ traceparent: formatTraceparent("b".repeat(32), "c".repeat(16)), traceId: "e".repeat(32) });
 		r.tracer.sessionStart({ sessionId: "s" });
-		assert.ok(r.tracer.sessionTraceparent().startsWith(`00-${"b".repeat(32)}-`));
+		r.tracer.shutdown();
+		assert.equal(r.spans()[0].traceId, "b".repeat(32));
+	});
+});
+
+describe("joinTrial", () => {
+	/** An in-memory folder whose create fails when the file exists, as an exclusive create does. */
+	function folder(initial = {}) {
+		const files = { ...initial };
+		return {
+			files,
+			createExclusive: (path, text) => {
+				if (path in files) throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+				files[path] = text;
+			},
+			readFile: (path) => {
+				if (!(path in files)) throw new Error("ENOENT");
+				return files[path];
+			},
+		};
+	}
+	let n = 0;
+	const newId = (bytes) => String(++n).padStart(bytes * 2, "0");
+	const file = join("/spans", TRIAL_CONTEXT);
+
+	test("the first session claims the folder with its own trace and session span, and has no parent", () => {
+		const f = folder();
+		const got = joinTrial({ dir: "/spans", newId, ...f });
+		assert.equal(got.traceparent, undefined);
+		assert.equal(f.files[file], `${formatTraceparent(got.traceId, got.sessionSpanId)}\n`);
+	});
+	test("the second session joins the first: it hangs under the first session span", () => {
+		const f = folder();
+		const first = joinTrial({ dir: "/spans", newId, ...f });
+		const second = joinTrial({ dir: "/spans", newId, ...f });
+		assert.equal(second.traceparent, formatTraceparent(first.traceId, first.sessionSpanId));
+		assert.notEqual(second.sessionSpanId, first.sessionSpanId);
+	});
+	test("the claim comes before the read, so two sessions can never both start a trace", () => {
+		// The file appears between the second session's ids and its claim: it must still join.
+		const f = folder();
+		const other = formatTraceparent("9".repeat(32), "8".repeat(16));
+		const racing = {
+			...f,
+			createExclusive: (path, text) => {
+				f.createExclusive(path, `${other}\n`);
+				f.createExclusive(path, text);
+			},
+		};
+		const got = joinTrial({ dir: "/spans", newId, ...racing });
+		assert.equal(got.traceparent, other);
+	});
+	test("an inherited TRACEPARENT is used only to claim an empty folder", () => {
+		const inherited = formatTraceparent("d".repeat(32), "c".repeat(16));
+		const empty = folder();
+		const claimed = joinTrial({ dir: "/spans", inherited, newId, ...empty });
+		assert.equal(claimed.traceparent, inherited);
+		assert.equal(claimed.traceId, "d".repeat(32));
+		assert.ok(empty.files[file].startsWith(`00-${"d".repeat(32)}-`));
+
+		const trial = formatTraceparent("a".repeat(32), "b".repeat(16));
+		const full = folder({ [file]: `${trial}\n` });
+		assert.equal(joinTrial({ dir: "/spans", inherited, newId, ...full }).traceparent, trial);
+	});
+	test("an unusable folder falls back to the inherited TRACEPARENT, then to a trace of its own", () => {
+		const broken = {
+			createExclusive: () => {
+				throw new Error("EACCES");
+			},
+			readFile: () => {
+				throw new Error("EACCES");
+			},
+		};
+		const inherited = formatTraceparent("d".repeat(32), "c".repeat(16));
+		assert.equal(joinTrial({ dir: "/spans", inherited, newId, ...broken }).traceparent, inherited);
+		assert.equal(joinTrial({ dir: "/spans", newId, ...broken }).traceparent, undefined);
 	});
 });
 
