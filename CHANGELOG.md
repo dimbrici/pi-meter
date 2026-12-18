@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/dimbrici/pi-meter/compare/v0.2.0...v0.3.0) (2026-12-18)
+
+
+### Features
+
+* opt-in step spans for where a session's time goes ([#7](https://github.com/dimbrici/pi-meter/issues/7)) ([c5bd6ac](https://github.com/dimbrici/pi-meter/commit/c5bd6ac09d5275b0faa75f487eab0c5cd1385914))
+* send step spans as OpenTelemetry, to an endpoint or a file ([#10](https://github.com/dimbrici/pi-meter/issues/10)) ([631e07a](https://github.com/dimbrici/pi-meter/commit/631e07af4d0b9f613338b224295404fd1fd31b7b))
+
 ## [0.2.0](https://github.com/dimbrici/pi-meter/compare/v0.1.0...v0.2.0) (2026-12-14)
 
 
