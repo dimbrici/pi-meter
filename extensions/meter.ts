@@ -20,8 +20,10 @@
  * pi-meter. The file wins. Without one, the first session writes one naming its own session
  * span, so later sessions become children of that session. A TRACEPARENT in the environment
  * is used only while the folder has no trace-context (the claimed file then carries its trace
- * id). An eval runner can write the file first, with its own root span. A session claims the
- * folder before reading it, so two sessions starting together still end up in one trace.
+ * id). An eval runner can write the file first, with its own root span (openTrial in
+ * ../lib/trial.mjs), and send saved files later with `pi-meter flush` (../bin/pi-meter.mjs).
+ * A session claims the folder before reading it, so two sessions starting together still
+ * end up in one trace.
  *
  * The model never sees it: no tool, no message, no prompt change. Nothing is limited by
  * it either; it only records. A problem here is written to stderr at most and never
@@ -29,29 +31,16 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { createSink } from "../lib/export.mjs";
+import { SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
 import { headersFrom, serviceName, tracesUrl } from "../lib/otlp.mjs";
 import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
-
-/**
- * Create `path` holding `text`, or throw if it exists. The text is written to a temporary
- * file first and then hard-linked into place, which fails when the name is taken, so no
- * reader can ever see the file half written.
- */
-function createComplete(path: string, text: string) {
-	const temp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-	writeFileSync(temp, text);
-	try {
-		linkSync(temp, path);
-	} finally {
-		rmSync(temp, { force: true });
-	}
-}
+import { createComplete } from "../lib/trial.mjs";
 
 export default function (pi: ExtensionAPI) {
 	// The last record written, so that a turn with nothing new writes nothing.
@@ -82,7 +71,7 @@ export default function (pi: ExtensionAPI) {
 			mkdirSync(dir, { recursive: true });
 			// One file per process and session, so parallel workers never share one. It is the output
 			// without an endpoint and the fallback with one.
-			const file = join(dir, `${process.pid}-${session}.otlp.jsonl`);
+			const file = join(dir, `${process.pid}-${session}${SPAN_FILE_SUFFIX}`);
 			sink = createSink({
 				url: tracesUrl(process.env),
 				headers: headersFrom(process.env),

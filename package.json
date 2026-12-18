@@ -22,7 +22,16 @@
 			"./extensions/meter.ts"
 		]
 	},
+	"bin": {
+		"pi-meter": "./bin/pi-meter.mjs"
+	},
+	"exports": {
+		"./trial": "./lib/trial.mjs",
+		"./flush": "./lib/flush.mjs",
+		"./package.json": "./package.json"
+	},
 	"files": [
+		"bin/",
 		"extensions/",
 		"lib/",
 		"LICENSE",

@@ -113,12 +113,16 @@ export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:5000
 export OTEL_EXPORTER_OTLP_HEADERS=x-mlflow-experiment-id=1
 ```
 
-A saved line can be sent later:
+Saved files can be sent later, once the endpoint is up, with the same variables set:
 
 ```bash
-curl -H 'content-type: application/json' -H 'x-mlflow-experiment-id: 1' \
-  --data-binary @line.json <endpoint>/v1/traces
+npx pi-meter flush [<folder>]   # default: the spans folder a session would use
 ```
+
+It POSTs every line of every `*.otlp.jsonl` file in the folder, in order, and renames a file
+to `*.otlp.jsonl.sent` once all its lines are accepted. When a send fails it rewrites the file
+to hold only the lines not yet accepted and exits 1, so running it again never sends a span
+twice. Run it after the sessions have ended: a running session may still append.
 
 ### What a span has
 
@@ -143,11 +147,28 @@ writes one naming its own session span, so every later session in the folder joi
 a child of that session.
 
 A program that opens a trial, such as an eval runner, can write the file first with its own
-root span, so every session hangs under it:
+root span, so every session hangs under it. Import the helper rather than copying it, so the
+runner claims the folder exactly as pi-meter does:
+
+```js
+import { openTrial } from "pi-meter/trial";
+
+// false when the folder already holds a trial: give each trial its own folder.
+openTrial(spansFolder, `00-${traceId}-${rootSpanId}-01`);
+```
+
+A runner in another language uses the command instead, which does the same:
 
 ```bash
-printf '00-%s-%s-01\n' "$TRACE_ID" "$ROOT_SPAN_ID" > "$PI_METER_SPANS_DIR/trace-context"
+npx pi-meter trial open "$PI_METER_SPANS_DIR" "00-$TRACE_ID-$ROOT_SPAN_ID-01"   # exit 1: folder already holds a trial
 ```
+
+After the trial, `pi-meter flush` (above) sends whatever the sessions could not.
+
+These are pi-meter's interface for runners and follow semantic versioning: the file name
+`trace-context` holding one W3C traceparent line, the `*.otlp.jsonl` span files, the
+`pi-meter trial open` and `pi-meter flush` commands, `pi-meter/trial`
+(`openTrial`, `createComplete`, `TRIAL_CONTEXT`) and `pi-meter/flush` (`flushDir`).
 
 A valid `TRACEPARENT` in the environment is used only when the folder has no `trace-context`
 yet: the session takes its trace id and becomes a child of the given span id, and the file it
