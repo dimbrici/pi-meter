@@ -89,34 +89,86 @@ Turn them on with either of:
    which every session using that config picks up, including ones started in other
    terminal panes. Use an isolated eval config for this, not your everyday one.
 
-Each session then appends one JSON line per finished step to
-`<folder>/<pid>-<session id>.spans.jsonl`, written when the step ends, so a crash loses only
-what was still open. When a session shuts down, steps still open are written and marked
-`closed_at_shutdown`. The extension sets `PI_METER_SPANS_DIR` for its own process, so helpers
-and subprocesses write into the same folder. One folder is one trial: move it away between
-trials, or they merge.
+The spans are standard OpenTelemetry (OTLP, JSON encoding), named after the
+[GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai)
+(Development status; pinned to release v0.1.0 through the schema url). pi's own extras are
+under `pi_meter.*`.
 
-```text
-{"trace": "<32 hex>", "span": "<16 hex>", "parent": "<16 hex> or null",
- "name": "...", "kind": "session|agent|turn|llm|tool|check",
- "start": 1765800000000, "end": 1765800001234, "attrs": {}}
+### Where they go
+
+- With `OTEL_EXPORTER_OTLP_ENDPOINT` (sent to `<endpoint>/v1/traces`) or
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (used as is), the spans are POSTed when an agent run
+  ends, when 500 are waiting, and when the session shuts down. `OTEL_EXPORTER_OTLP_HEADERS` (or
+  `OTEL_EXPORTER_OTLP_TRACES_HEADERS`) adds request headers, and `OTEL_SERVICE_NAME` sets
+  the service name (default `pi-meter`). A send waits 2 seconds at most.
+- Otherwise, and whenever a send fails, they are appended to
+  `<folder>/<pid>-<session id>.otlp.jsonl`, one JSON `ExportTraceServiceRequest` per line,
+  each written when its step ends, so a crash loses only what was still open. A failed send
+  also prints one `meter: span export failed, kept in <file>` line on stderr.
+
+For MLflow:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:5000
+export OTEL_EXPORTER_OTLP_HEADERS=x-mlflow-experiment-id=1
 ```
 
-`start` and `end` are epoch milliseconds. `attrs` holds flat string, number or boolean values:
+A saved line can be sent later:
 
-| kind    | attrs                                                                                                                               |
-| ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| session | `agent` (the session name when the span file starts, else `session-<id>`), `session_id`, `cwd`                                      |
-| turn    | `turn_index`                                                                                                                        |
-| llm     | `model`, `provider`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd`, `stop_reason`, `error` |
-| tool    | `tool`, `tool_call_id`, `parent_tool_call_id`, `is_error`                                                                           |
-| check   | `command`, `exit_code`, `phase`, `package`, `helper`: not written by pi-meter; other scripts may append them (`parent: null`)       |
+```bash
+curl -H 'content-type: application/json' -H 'x-mlflow-experiment-id: 1' \
+  --data-binary @line.json <endpoint>/v1/traces
+```
+
+### What a span has
+
+| step       | name                   | kind     | main attributes                                                                                                                                                                                                |
+| ---------- | ---------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| session    | `invoke_agent <agent>` | internal | `gen_ai.operation.name`, `gen_ai.agent.name` (the session name, else `session-<id>`), `gen_ai.conversation.id`, `pi_meter.cwd`                                                                                 |
+| agent run  | `agent run`            | internal | `pi_meter.step=agent`                                                                                                                                                                                          |
+| turn       | `turn <n>`             | internal | `pi_meter.turn_index`                                                                                                                                                                                          |
+| model call | `chat <model>`         | client   | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.*` tokens, `gen_ai.response.finish_reasons`, `pi_meter.cost_usd`; on error `error.type=provider_error` and status ERROR |
+| tool call  | `execute_tool <tool>`  | internal | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `pi_meter.parent_tool_call_id`; on error `error.type=tool_error` and status ERROR                                                                                   |
+
+Every span also has `pi_meter.step` (`session`, `agent`, `turn`, `llm` or `tool`). Steps still
+open when a session shuts down are written with `pi_meter.closed_at_shutdown=true`.
+`gen_ai.usage.input_tokens` counts cached tokens too (pi's own `input` does not).
+
+### Joining a trace
+
+One folder is one trial, and its `trace-context` file holds the trial's trace context (a W3C
+traceparent). Every pi-meter writing into the folder joins that trace, and no other program
+needs to know about pi-meter. The folder's `trace-context` wins. Without one, the first session
+writes one naming its own session span, so every later session in the folder joins its trace as
+a child of that session.
+
+A program that opens a trial, such as an eval runner, can write the file first with its own
+root span, so every session hangs under it:
+
+```bash
+printf '00-%s-%s-01\n' "$TRACE_ID" "$ROOT_SPAN_ID" > "$PI_METER_SPANS_DIR/trace-context"
+```
+
+A valid `TRACEPARENT` in the environment is used only when the folder has no `trace-context`
+yet: the session takes its trace id and becomes a child of the given span id, and the file it
+then writes carries that trace id.
+
+Each session claims the folder before it reads it: it writes its own `trace-context` to a
+temporary file and hard-links it into place, which fails if the name is taken. So when two
+sessions start at the same instant, exactly one claim succeeds and the other joins it, and no
+session ever reads a half-written file.
+
+This only assumes that every session of a trial sees the same folder, not how they were
+started. Sessions in terminal panes, child processes (which inherit `PI_METER_SPANS_DIR`) and
+containers with the folder mounted all join one trace. A session that cannot see the folder,
+on another machine for example, starts its own trace unless whoever starts it passes a
+`TRACEPARENT`.
 
 Spans only observe. They add no tool, no message and no prompt change, they limit nothing,
-and a failure writing them turns spans off for that session and never reaches it. The cost is
-one synchronous file append per finished step.
-
-[anyeval](https://github.com/dimbrici/anyeval) loads these files into MLflow and prints time and cost per agent.
+and a failure recording them turns spans off for that session and never reaches it. The
+extension sets `PI_METER_SPANS_DIR` for its own process, so helpers and subprocesses write
+into the same folder; each pi process has its own file. One folder is one trial: move it away
+between trials, or they merge.
 
 ## Develop
 

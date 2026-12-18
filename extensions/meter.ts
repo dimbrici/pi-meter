@@ -7,9 +7,21 @@
  * or session-<id> for a session without one.
  *
  * Opt-in step spans (see ../lib/spans.mjs): with PI_METER_SPANS_DIR set, or a meter-spans
- * folder in the pi agent dir, it also appends one span per finished step (session, agent
- * run, turn, model call, tool call) to <dir>/<pid>-<session id>.spans.jsonl. Off by
- * default: nothing extra is registered and no extra file is written.
+ * folder in the pi agent dir, it also records one OpenTelemetry span per finished step
+ * (session, agent run, turn, model call, tool call). They go to the OTLP endpoint named by
+ * OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, with
+ * OTEL_EXPORTER_OTLP_HEADERS), sent when the agent run ends and at shutdown; without an
+ * endpoint, or when a send fails, they are appended to <dir>/<pid>-<session id>.otlp.jsonl,
+ * one ExportTraceServiceRequest per line. Off by default: nothing extra is registered and
+ * no file is written.
+ *
+ * One folder is one trial, and its trace-context file holds the trial's trace context, so
+ * every session in the folder joins one trace and no other program needs to know about
+ * pi-meter. The file wins. Without one, the first session writes one naming its own session
+ * span, so later sessions become children of that session. A TRACEPARENT in the environment
+ * is used only while the folder has no trace-context (the claimed file then carries its trace
+ * id). An eval runner can write the file first, with its own root span. A session claims the
+ * folder before reading it, so two sessions starting together still end up in one trace.
  *
  * The model never sees it: no tool, no message, no prompt change. Nothing is limited by
  * it either; it only records. A problem here is written to stderr at most and never
@@ -17,12 +29,29 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import { createSink } from "../lib/export.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
-import { agentDir, createTracer, spansDir } from "../lib/spans.mjs";
+import { headersFrom, serviceName, tracesUrl } from "../lib/otlp.mjs";
+import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
+
+/**
+ * Create `path` holding `text`, or throw if it exists. The text is written to a temporary
+ * file first and then hard-linked into place, which fails when the name is taken, so no
+ * reader can ever see the file half written.
+ */
+function createComplete(path: string, text: string) {
+	const temp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	writeFileSync(temp, text);
+	try {
+		linkSync(temp, path);
+	} finally {
+		rmSync(temp, { force: true });
+	}
+}
 
 export default function (pi: ExtensionAPI) {
 	// The last record written, so that a turn with nothing new writes nothing.
@@ -33,6 +62,7 @@ export default function (pi: ExtensionAPI) {
 	const dir = spansDir(process.env, agentDir(), existsSync);
 	if (dir) process.env.PI_METER_SPANS_DIR = dir;
 	let tracer: any = null;
+	let sink: any = null;
 
 	/** Run a tracer call; on any error stop spans for this session and carry on. */
 	const guard = (fn: (t: any) => void) => {
@@ -50,12 +80,28 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const session = ctx.sessionManager.getSessionId();
 			mkdirSync(dir, { recursive: true });
-			const file = join(dir, `${process.pid}-${session}.spans.jsonl`);
-			tracer = createTracer({
-				write: (line: string) => appendFileSync(file, `${line}\n`),
-				now: Date.now,
-				newId: (bytes: number) => randomBytes(bytes).toString("hex"),
+			// One file per process and session, so parallel workers never share one. It is the output
+			// without an endpoint and the fallback with one.
+			const file = join(dir, `${process.pid}-${session}.otlp.jsonl`);
+			sink = createSink({
+				url: tracesUrl(process.env),
+				headers: headersFrom(process.env),
+				serviceName: serviceName(process.env),
+				appendLine: (line: string) => appendFileSync(file, `${line}\n`),
+				fetch: (url: string, init: any) => globalThis.fetch(url, init),
+				onError: (message: string) => process.stderr.write(`meter: span export failed, kept in ${file}: ${message}\n`),
 			});
+			// Claim the trial folder or join the session that did (see joinTrial). The folder's
+			// trace-context wins over an inherited TRACEPARENT.
+			const newId = (bytes: number) => randomBytes(bytes).toString("hex");
+			const trial = joinTrial({
+				dir,
+				inherited: process.env.TRACEPARENT,
+				newId,
+				createExclusive: createComplete,
+				readFile: (p: string) => readFileSync(p, "utf8"),
+			});
+			tracer = createTracer({ write: (span: unknown) => sink.add(span), now: Date.now, newId, ...trial });
 			// The session span is written once, so it carries the name the session has now; a later
 			// rename shows in the records, which read the name every time.
 			const name = ctx.sessionManager.getSessionName?.() || `session-${session}`;
@@ -86,7 +132,11 @@ export default function (pi: ExtensionAPI) {
 	});
 	if (dir) {
 		pi.on("agent_start", async () => guard((t) => t.agentStart()));
-		pi.on("agent_end", async () => guard((t) => t.agentEnd()));
+		pi.on("agent_end", async () => {
+			guard((t) => t.agentEnd());
+			// Not awaited: the run is over, and the sink bounds and reports its own failures.
+			void sink?.flush();
+		});
 		pi.on("turn_start", async (event: any) => guard((t) => t.turnStart({ turnIndex: event?.turnIndex })));
 		pi.on("turn_end", async () => guard((t) => t.turnEnd()));
 		pi.on("before_provider_request", async () => guard((t) => t.providerRequest()));
@@ -98,6 +148,8 @@ export default function (pi: ExtensionAPI) {
 		pi.on("session_shutdown", async () => {
 			guard((t) => t.shutdown());
 			tracer = null;
+			// pi awaits this handler on exit and on SIGTERM/SIGHUP; the sink's timeout bounds it.
+			await sink?.flush();
 		});
 	}
 }
