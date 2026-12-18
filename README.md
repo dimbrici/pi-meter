@@ -98,7 +98,7 @@ under `pi_meter.*`.
 
 - With `OTEL_EXPORTER_OTLP_ENDPOINT` (sent to `<endpoint>/v1/traces`) or
   `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (used as is), the spans are POSTed when an agent run
-  ends and when the session shuts down. `OTEL_EXPORTER_OTLP_HEADERS` (or
+  ends, when 500 are waiting, and when the session shuts down. `OTEL_EXPORTER_OTLP_HEADERS` (or
   `OTEL_EXPORTER_OTLP_TRACES_HEADERS`) adds request headers, and `OTEL_SERVICE_NAME` sets
   the service name (default `pi-meter`). A send waits 2 seconds at most.
 - Otherwise, and whenever a send fails, they are appended to

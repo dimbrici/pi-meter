@@ -56,6 +56,19 @@ describe("endpoint mode", () => {
 		assert.equal(lines.length, 0, "nothing in the file when the POST succeeds");
 	});
 
+	test("a full batch is sent without waiting for flush, so one request stays small", async () => {
+		const { sink, calls } = rig({ url: "http://h", fetch: ok, maxBatch: 2 });
+		sink.add(span("1"));
+		assert.equal(calls.length, 0);
+		sink.add(span("2"));
+		assert.equal(calls.length, 1);
+		assert.deepEqual(spansOf(JSON.parse(calls[0].init.body)), [span("1"), span("2")]);
+		sink.add(span("3"));
+		await sink.flush();
+		assert.equal(calls.length, 2);
+		assert.deepEqual(spansOf(JSON.parse(calls[1].init.body)), [span("3")]);
+	});
+
 	test("flush with nothing buffered sends nothing", async () => {
 		const { sink, calls } = rig({ url: "http://h", fetch: ok });
 		await sink.flush();
