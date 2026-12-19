@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/dimbrici/pi-meter/compare/v0.3.0...v0.4.0) (2026-12-19)
+
+
+### Features
+
+* let a trial runner open a trial and resend saved spans ([#11](https://github.com/dimbrici/pi-meter/issues/11)) ([4eee8d3](https://github.com/dimbrici/pi-meter/commit/4eee8d3269d0263ebf757770e3d47b23246c2007))
+* read run settings from a pi-meter.json file ([#13](https://github.com/dimbrici/pi-meter/issues/13)) ([8998aa4](https://github.com/dimbrici/pi-meter/commit/8998aa4dd9d691272667814b9ebd3517c2d6991f))
+
 ## [0.3.0](https://github.com/dimbrici/pi-meter/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 

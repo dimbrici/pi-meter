@@ -1,6 +1,6 @@
 {
 	"name": "pi-meter",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"description": "Records what every pi session costs: calls, tokens and dollars, invisible to the model.",
 	"type": "module",
 	"license": "MIT",
