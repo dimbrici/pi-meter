@@ -130,6 +130,8 @@ describe("meter entry: step spans", () => {
 		"OTEL_EXPORTER_OTLP_HEADERS",
 		"OTEL_EXPORTER_OTLP_TRACES_HEADERS",
 		"OTEL_SERVICE_NAME",
+		"PI_METER_CONFIG",
+		"HOME",
 	];
 	let saved;
 	let savedFetch;
@@ -141,6 +143,9 @@ describe("meter entry: step spans", () => {
 		// An empty agent dir, so a spans folder on this machine cannot turn spans on.
 		process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "meter-agent-"));
 		made.push(process.env.PI_CODING_AGENT_DIR);
+		// An empty home too, so a settings file on this machine cannot either.
+		process.env.HOME = mkdtempSync(join(tmpdir(), "meter-home-"));
+		made.push(process.env.HOME);
 	});
 	afterEach(() => {
 		for (const [key, value] of Object.entries(saved)) {
@@ -235,6 +240,50 @@ describe("meter entry: step spans", () => {
 		const [span] = spansIn(join(root, "spans"));
 		assert.equal(span.traceId, "b".repeat(32));
 		assert.equal(span.parentSpanId, "c".repeat(16));
+	});
+
+	describe("a pi-meter.json settings file", () => {
+		const settings = (dir, values) => {
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "pi-meter.json"), JSON.stringify(values));
+		};
+
+		test("in the default agent dir under home reaches a session whose env has none of it", async () => {
+			// A worker started in a terminal pane: no PI_CODING_AGENT_DIR, no PI_METER_SPANS_DIR.
+			delete process.env.PI_CODING_AGENT_DIR;
+			const dir = join(root, "spans");
+			const trial = `00-${"a".repeat(32)}-${"b".repeat(16)}-01`;
+			settings(join(process.env.HOME, ".pi", "agent"), { PI_METER_SPANS_DIR: dir, TRACEPARENT: trial });
+			const handlers = load();
+			assert.equal(process.env.PI_METER_SPANS_DIR, dir);
+			await handlers.session_start({}, ctxOf([call(1_000)]));
+			await handlers.session_shutdown({});
+			const [span] = spansIn(dir);
+			assert.equal(span.traceId, "a".repeat(32));
+			assert.equal(span.parentSpanId, "b".repeat(16), "every session hangs under the given span");
+			assert.equal(existsSync(join(dir, "trace-context")), false, "the folder is not claimed");
+		});
+
+		test("wins over the environment, and its endpoint and headers are used to send", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = join(root, "elsewhere");
+			process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://wrong:1";
+			settings(process.env.PI_CODING_AGENT_DIR, {
+				PI_METER_SPANS_DIR: dir,
+				OTEL_EXPORTER_OTLP_ENDPOINT: "http://host.docker.internal:5000",
+				OTEL_EXPORTER_OTLP_HEADERS: "x-mlflow-experiment-id=3",
+			});
+			const sent = [];
+			globalThis.fetch = async (url, init) => {
+				sent.push({ url, header: init.headers["x-mlflow-experiment-id"] });
+				return { ok: true, status: 200, text: async () => "{}" };
+			};
+			const handlers = load();
+			await handlers.session_start({}, ctxOf([call(1_000)]));
+			await handlers.session_shutdown({});
+			assert.deepEqual(sent, [{ url: "http://host.docker.internal:5000/v1/traces", header: "3" }]);
+			assert.deepEqual(spanFiles(dir), []);
+		});
 	});
 
 	describe("with an OTLP endpoint", () => {

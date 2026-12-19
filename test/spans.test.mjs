@@ -448,6 +448,19 @@ describe("joinTrial", () => {
 		const full = folder({ [file]: `${trial}\n` });
 		assert.equal(joinTrial({ dir: "/spans", inherited, newId, ...full }).traceparent, trial);
 	});
+	test("a given traceparent is the trial: the session hangs under it and claims nothing", () => {
+		const given = formatTraceparent("e".repeat(32), "f".repeat(16));
+		const inherited = formatTraceparent("d".repeat(32), "c".repeat(16));
+		const trial = formatTraceparent("a".repeat(32), "b".repeat(16));
+		const full = folder({ [file]: `${trial}\n` });
+		const got = joinTrial({ dir: "/spans", given, inherited, newId, ...full });
+		assert.equal(got.traceparent, given);
+		assert.equal(got.traceId, "e".repeat(32));
+		assert.equal(full.files[file], `${trial}\n`, "the folder is left alone");
+		const empty = folder();
+		joinTrial({ dir: "/spans", given, newId, ...empty });
+		assert.deepEqual(empty.files, {});
+	});
 	test("an unusable folder falls back to the inherited TRACEPARENT, then to a trace of its own", () => {
 		const broken = {
 			createExclusive: () => {
