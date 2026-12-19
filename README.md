@@ -165,10 +165,40 @@ npx pi-meter trial open "$PI_METER_SPANS_DIR" "00-$TRACE_ID-$ROOT_SPAN_ID-01"   
 
 After the trial, `pi-meter flush` (above) sends whatever the sessions could not.
 
+### Settings for sessions that don't inherit your environment
+
+Environment variables only reach processes that inherit them. A pi started in another terminal
+pane, or by a tool inside a container, sees none of them. For those, a runner writes the same
+settings once to `pi-meter.json`, and every session reads it when it starts:
+
+```json
+{
+	"PI_METER_SPANS_DIR": "/logs/agent/spans",
+	"TRACEPARENT": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+	"OTEL_EXPORTER_OTLP_ENDPOINT": "http://host.docker.internal:5000",
+	"OTEL_EXPORTER_OTLP_HEADERS": "x-mlflow-experiment-id=1"
+}
+```
+
+The keys are the environment variables above, with the same meaning: `PI_METER_SPANS_DIR`,
+`TRACEPARENT`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and `OTEL_SERVICE_NAME`.
+Other keys are ignored. Values in the file win over the environment.
+
+pi-meter looks for the file in pi's agent dir (`$PI_CODING_AGENT_DIR`), then in
+`~/.pi/agent/`, which is where a session without `PI_CODING_AGENT_DIR` looks. `PI_METER_CONFIG`
+names a file to read instead of both. `pi-meter flush` reads it too, so inside a container it
+needs no arguments.
+
+A `TRACEPARENT` in the file is the trial: every session hangs directly under that span, and the
+folder is not claimed. That is what a runner with its own root span wants, without
+`trial open`.
+
 These are pi-meter's interface for runners and follow semantic versioning: the file name
-`trace-context` holding one W3C traceparent line, the `*.otlp.jsonl` span files, the
-`pi-meter trial open` and `pi-meter flush` commands, `pi-meter/trial`
-(`openTrial`, `createComplete`, `TRIAL_CONTEXT`) and `pi-meter/flush` (`flushDir`).
+`trace-context` holding one W3C traceparent line, the `pi-meter.json` settings file and its
+keys, the `*.otlp.jsonl` span files, the `pi-meter trial open` and `pi-meter flush` commands,
+`pi-meter/trial` (`openTrial`, `createComplete`, `TRIAL_CONTEXT`) and `pi-meter/flush`
+(`flushDir`).
 
 A valid `TRACEPARENT` in the environment is used only when the folder has no `trace-context`
 yet: the session takes its trace id and becomes a child of the given span id, and the file it

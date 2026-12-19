@@ -25,6 +25,11 @@
  * A session claims the folder before reading it, so two sessions starting together still
  * end up in one trace.
  *
+ * A runner can also write a pi-meter.json settings file (../lib/config.mjs) for sessions that
+ * do not inherit its environment, such as workers in terminal panes or inside a container.
+ * Its values win over the environment, and a TRACEPARENT in it is the trial: every session
+ * hangs under it and the folder is not claimed.
+ *
  * The model never sees it: no tool, no message, no prompt change. Nothing is limited by
  * it either; it only records. A problem here is written to stderr at most and never
  * disturbs the session.
@@ -32,9 +37,11 @@
 
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+import { configPaths, readConfig } from "../lib/config.mjs";
 import { createSink } from "../lib/export.mjs";
 import { SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
@@ -46,9 +53,14 @@ export default function (pi: ExtensionAPI) {
 	// The last record written, so that a turn with nothing new writes nothing.
 	let last: any;
 
-	// Spans are decided once, when pi loads the extension. The variable is set for the
-	// process so helpers and subprocesses write into the same folder.
-	const dir = spansDir(process.env, agentDir(), existsSync);
+	// Spans are decided once, when pi loads the extension. A pi-meter.json settings file wins
+	// over the environment (see ../lib/config.mjs). The variable is set for the process so
+	// helpers and subprocesses write into the same folder.
+	const config = readConfig(configPaths(process.env, agentDir(), homedir()), (path: string) =>
+		readFileSync(path, "utf8"),
+	);
+	const env = { ...process.env, ...config };
+	const dir = spansDir(env, agentDir(), existsSync);
 	if (dir) process.env.PI_METER_SPANS_DIR = dir;
 	let tracer: any = null;
 	let sink: any = null;
@@ -73,18 +85,20 @@ export default function (pi: ExtensionAPI) {
 			// without an endpoint and the fallback with one.
 			const file = join(dir, `${process.pid}-${session}${SPAN_FILE_SUFFIX}`);
 			sink = createSink({
-				url: tracesUrl(process.env),
-				headers: headersFrom(process.env),
-				serviceName: serviceName(process.env),
+				url: tracesUrl(env),
+				headers: headersFrom(env),
+				serviceName: serviceName(env),
 				appendLine: (line: string) => appendFileSync(file, `${line}\n`),
 				fetch: (url: string, init: any) => globalThis.fetch(url, init),
 				onError: (message: string) => process.stderr.write(`meter: span export failed, kept in ${file}: ${message}\n`),
 			});
-			// Claim the trial folder or join the session that did (see joinTrial). The folder's
-			// trace-context wins over an inherited TRACEPARENT.
+			// A TRACEPARENT from the settings file is the trial: hang under it. Otherwise claim the
+			// trial folder or join the session that did (see joinTrial); the folder's trace-context
+			// wins over an inherited TRACEPARENT.
 			const newId = (bytes: number) => randomBytes(bytes).toString("hex");
 			const trial = joinTrial({
 				dir,
+				given: config.TRACEPARENT,
 				inherited: process.env.TRACEPARENT,
 				newId,
 				createExclusive: createComplete,

@@ -76,6 +76,26 @@ describe("pi-meter flush", () => {
 		assert.deepEqual(readdirSync(join(agent, "meter-spans")), ["1-a.otlp.jsonl.sent"]);
 	});
 
+	test("reads the endpoint, headers and folder from a pi-meter.json settings file", async () => {
+		const agent = temp();
+		const dir = join(temp(), "spans");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "1-a.otlp.jsonl"), "{}\n");
+		writeFileSync(
+			join(agent, "pi-meter.json"),
+			JSON.stringify({
+				OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
+				OTEL_EXPORTER_OTLP_HEADERS: "x-mlflow-experiment-id=5",
+				PI_METER_SPANS_DIR: dir,
+			}),
+		);
+		received.length = 0;
+		const out = await cli(["flush"], { PI_CODING_AGENT_DIR: agent, HOME: temp() });
+		assert.equal(out.code, 0, out.stderr);
+		assert.equal(received[0].header, "5");
+		assert.deepEqual(readdirSync(dir), ["1-a.otlp.jsonl.sent"]);
+	});
+
 	test("exits 1 and keeps the file when the endpoint is down", async () => {
 		const dir = temp();
 		writeFileSync(join(dir, "1-a.otlp.jsonl"), "{}\n");

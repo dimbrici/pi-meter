@@ -5,11 +5,15 @@
 // pi-meter flush [DIR]
 //     Sends the span files that pi-meter sessions saved in DIR (default: the spans folder a
 //     session would use, PI_METER_SPANS_DIR or <agent dir>/meter-spans) to the endpoint in the
-//     standard OTEL_EXPORTER_OTLP_(TRACES_)ENDPOINT and _HEADERS variables. Run it after the
-//     sessions have ended. Exit 1 when something is kept for a later run.
+//     standard OTEL_EXPORTER_OTLP_(TRACES_)ENDPOINT and _HEADERS variables. Values in a
+//     pi-meter.json settings file (../lib/config.mjs) win, as they do for sessions. Run it after
+//     the sessions have ended. Exit 1 when something is kept for a later run.
 // Exit 2 on misuse.
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+
+import { configPaths, readConfig } from "../lib/config.mjs";
 
 import { flushDir } from "../lib/flush.mjs";
 import { headersFrom, parseTraceparent, tracesUrl } from "../lib/otlp.mjs";
@@ -58,7 +62,10 @@ async function flush([dirArg, ...extra], env) {
 
 async function main(argv, env) {
 	const [command, ...rest] = argv;
-	if (command === "flush") return flush(rest, env);
+	if (command === "flush") {
+		const config = readConfig(configPaths(env, agentDir(env), homedir()), (path) => readFileSync(path, "utf8"));
+		return flush(rest, { ...env, ...config });
+	}
 	if (command === "trial" && rest[0] === "open") return trialOpen(rest.slice(1));
 	console.error(USAGE);
 	return 2;
