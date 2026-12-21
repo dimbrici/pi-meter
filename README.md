@@ -148,13 +148,13 @@ service name:
   separated by commas, with `%2C` for a comma inside a value.
 - **What the whole run used so far**, over every session in the trace:
 
-  | attribute               | meaning                                                            |
-  | ----------------------- | ------------------------------------------------------------------ |
-  | `pi_meter.run.sessions` | sessions in the run                                                |
-  | `pi_meter.run.cost_usd` | dollars, all sessions                                              |
-  | `pi_meter.run.model_calls` | finished model calls                                            |
-  | `pi_meter.run.tool_errors` | tool calls that failed                                          |
-  | `pi_meter.run.waiting_s` | seconds in `bash` calls longer than 15 s: sleeps, polls, long tests |
+  | attribute                  | meaning                                                             |
+  | -------------------------- | ------------------------------------------------------------------- |
+  | `pi_meter.run.sessions`    | sessions in the run                                                 |
+  | `pi_meter.run.cost_usd`    | dollars, all sessions                                               |
+  | `pi_meter.run.model_calls` | finished model calls                                                |
+  | `pi_meter.run.tool_errors` | tool calls that failed                                              |
+  | `pi_meter.run.waiting_s`   | seconds in `bash` calls longer than 15 s: sleeps, polls, long tests |
 
 ```bash
 export OTEL_RESOURCE_ATTRIBUTES="arm=harness,task=add-json-flag"
