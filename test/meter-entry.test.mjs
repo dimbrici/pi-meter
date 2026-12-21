@@ -357,6 +357,23 @@ describe("meter entry: step spans", () => {
 			});
 		});
 
+		test("a killed session leaves its finished steps in the file", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = dir;
+			process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:5000";
+			globalThis.fetch = async () => ({ ok: true, status: 200 });
+			const handlers = load();
+			await handlers.session_start({}, ctxOf([]));
+			await handlers.agent_start({});
+			await handlers.tool_execution_start({ toolCallId: "c1", toolName: "bash" });
+			await handlers.tool_execution_end({ toolCallId: "c1", isError: false });
+			// Killed here: no agent_end, no session_shutdown.
+			assert.deepEqual(
+				spansIn(dir).map((span) => span.name),
+				["execute_tool bash"],
+			);
+		});
+
 		test("a failed POST keeps the spans in the file and reports on stderr", async () => {
 			const dir = join(root, "spans");
 			process.env.PI_METER_SPANS_DIR = dir;

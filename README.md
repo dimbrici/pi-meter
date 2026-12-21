@@ -102,10 +102,11 @@ under `pi_meter.*`.
   `OTEL_EXPORTER_OTLP_TRACES_HEADERS`) adds request headers, and `OTEL_SERVICE_NAME` sets
   the service name (default `pi-meter`). `OTEL_RESOURCE_ATTRIBUTES` adds labels, see
   [Labels and run totals](#labels-and-run-totals). A send waits 2 seconds at most.
-- Otherwise, and whenever a send fails, they are appended to
-  `<folder>/<pid>-<session id>.otlp.jsonl`, one JSON `ExportTraceServiceRequest` per line,
-  each written when its step ends, so a crash loses only what was still open. A failed send
-  also prints one `meter: span export failed, kept in <file>` line on stderr.
+- Every span is first appended to `<folder>/<pid>-<session id>.otlp.jsonl`, one JSON
+  `ExportTraceServiceRequest` per line, when its step ends, so a killed session loses only what
+  was still open. Spans the endpoint accepted are taken out again, and the file goes with the
+  last one: what is in it was not delivered. A failed send also prints one
+  `meter: span export failed, kept in <file>` line on stderr.
 
 For MLflow:
 

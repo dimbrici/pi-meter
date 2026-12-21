@@ -10,10 +10,10 @@
  * folder in the pi agent dir, it also records one OpenTelemetry span per finished step
  * (session, agent run, turn, model call, tool call). They go to the OTLP endpoint named by
  * OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, with
- * OTEL_EXPORTER_OTLP_HEADERS), sent when the agent run ends and at shutdown; without an
- * endpoint, or when a send fails, they are appended to <dir>/<pid>-<session id>.otlp.jsonl,
- * one ExportTraceServiceRequest per line. Off by default: nothing extra is registered and
- * no file is written.
+ * OTEL_EXPORTER_OTLP_HEADERS), sent when the agent run ends and at shutdown. Until they are
+ * accepted, and without an endpoint for good, they are in <dir>/<pid>-<session id>.otlp.jsonl,
+ * one ExportTraceServiceRequest per line, written when the step ends. Off by default: nothing
+ * extra is registered and no file is written.
  *
  * One folder is one trial, and its trace-context file holds the trial's trace context, so
  * every session in the folder joins one trace and no other program needs to know about
@@ -46,7 +46,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { configPaths, readConfig } from "../lib/config.mjs";
 import { createSink } from "../lib/export.mjs";
-import { SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
+import { dropLines, SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
 import { headersFrom, parseTraceparent, resourceFrom, tracesUrl } from "../lib/otlp.mjs";
 import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
@@ -85,8 +85,8 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const session = ctx.sessionManager.getSessionId();
 			mkdirSync(dir, { recursive: true });
-			// One file per process and session, so parallel workers never share one. It is the output
-			// without an endpoint and the fallback with one.
+			// One file per process and session, so parallel workers never share one. It holds what was
+			// not delivered: everything without an endpoint.
 			const file = join(dir, `${process.pid}-${session}${SPAN_FILE_SUFFIX}`);
 			// A TRACEPARENT from the settings file is the trial: hang under it. Otherwise claim the
 			// trial folder or join the session that did (see joinTrial); the folder's trace-context
@@ -108,6 +108,7 @@ export default function (pi: ExtensionAPI) {
 				resource: resourceFrom(env),
 				totals: () => runTotals(dir, traceId),
 				appendLine: (line: string) => appendFileSync(file, `${line}\n`),
+				dropLines: (lines: string[]) => dropLines(file, lines),
 				fetch: (url: string, init: any) => globalThis.fetch(url, init),
 				onError: (message: string) => process.stderr.write(`meter: span export failed, kept in ${file}: ${message}\n`),
 			});

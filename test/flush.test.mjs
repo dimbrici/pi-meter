@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { flushDir } from "../lib/flush.mjs";
+import { dropLines, flushDir } from "../lib/flush.mjs";
 import { attributes, exportRequest } from "../lib/otlp.mjs";
 import { sessionTotals } from "../lib/totals.mjs";
 
@@ -108,6 +108,18 @@ describe("flushDir", () => {
 		const missing = await flushDir({ dir: join(temp(), "nope"), url: "http://h", fetch });
 		assert.equal(missing.files, 0);
 		assert.equal(calls.length, 0);
+	});
+});
+
+describe("dropLines", () => {
+	test("takes out the given lines, and the file with the last one", () => {
+		const dir = temp();
+		const path = join(dir, "1-a.otlp.jsonl");
+		write(dir, "1-a.otlp.jsonl", [line(1), line(2), line(3)]);
+		dropLines(path, [line(1), line(3)]);
+		assert.equal(readFileSync(path, "utf8"), `${line(2)}\n`);
+		dropLines(path, [line(2)]);
+		assert.deepEqual(readdirSync(dir), []);
 	});
 });
 

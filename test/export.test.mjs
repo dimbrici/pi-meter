@@ -17,6 +17,9 @@ function rig(options = {}) {
 		headers: {},
 		resource: { "service.name": "svc" },
 		appendLine: (line) => lines.push(line),
+		dropLines: (sent) => {
+			for (const line of sent) lines.splice(lines.indexOf(line), 1);
+		},
 		onError: (message) => errors.push(message),
 		...options,
 		fetch: options.fetch && ((url, init) => (calls.push({ url, init }), options.fetch(url, init))),
@@ -42,6 +45,52 @@ describe("file mode", () => {
 });
 
 describe("endpoint mode", () => {
+	test("a finished span is on disk before it is sent, and leaves once it is accepted", async () => {
+		const { sink, lines } = rig({ url: "http://h", fetch: ok });
+		sink.add(span("1"));
+		assert.deepEqual(
+			lines.map((line) => spansOf(JSON.parse(line))),
+			[[span("1")]],
+			"a session killed now loses nothing",
+		);
+		await sink.flush();
+		assert.deepEqual(lines, []);
+	});
+
+	test("only accepted spans leave the file: a refused batch and newer spans stay", async () => {
+		const answers = [500, 200];
+		const { sink, lines } = rig({
+			url: "http://h",
+			fetch: async () => {
+				const status = answers.shift();
+				return { ok: status === 200, status };
+			},
+		});
+		sink.add(span("1"));
+		await sink.flush();
+		sink.add(span("2"));
+		const sending = sink.flush();
+		sink.add(span("3"));
+		await sending;
+		assert.deepEqual(
+			lines.map((line) => spansOf(JSON.parse(line))[0].name),
+			["s1", "s3"],
+		);
+	});
+
+	test("a disk that cannot be written does not stop the sending", async () => {
+		const { sink, calls } = rig({
+			url: "http://h",
+			fetch: ok,
+			appendLine: () => {
+				throw new Error("disk");
+			},
+		});
+		sink.add(span("1"));
+		await sink.flush();
+		assert.equal(calls.length, 1);
+	});
+
 	test("add buffers; flush POSTs one request with the headers", async () => {
 		const { sink, lines, calls } = rig({ url: "http://h/v1/traces", headers: { "x-k": "v" }, fetch: ok });
 		sink.add(span("1"));
@@ -75,13 +124,15 @@ describe("endpoint mode", () => {
 		assert.equal(calls.length, 0);
 	});
 
-	test("a 500 falls back to the file and reports once", async () => {
+	test("a 500 keeps the spans in the file and reports once", async () => {
 		const { sink, lines, errors } = rig({ url: "http://h", fetch: async () => ({ ok: false, status: 500 }) });
 		sink.add(span("1"));
 		sink.add(span("2"));
 		await sink.flush();
-		assert.equal(lines.length, 1, "the batch is one line");
-		assert.deepEqual(spansOf(JSON.parse(lines[0])), [span("1"), span("2")]);
+		assert.deepEqual(
+			lines.flatMap((line) => spansOf(JSON.parse(line))),
+			[span("1"), span("2")],
+		);
 		assert.equal(errors.length, 1);
 		assert.match(errors[0], /500/);
 	});
