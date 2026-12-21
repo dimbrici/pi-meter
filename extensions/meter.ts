@@ -25,6 +25,9 @@
  * A session claims the folder before reading it, so two sessions starting together still
  * end up in one trace.
  *
+ * Every request also carries the labels in OTEL_RESOURCE_ATTRIBUTES and what the whole run
+ * used so far, over all its sessions (../lib/totals.mjs).
+ *
  * A runner can also write a pi-meter.json settings file (../lib/config.mjs) for sessions that
  * do not inherit its environment, such as workers in terminal panes or inside a container.
  * Its values win over the environment, and a TRACEPARENT in it is the trial: every session
@@ -45,8 +48,9 @@ import { configPaths, readConfig } from "../lib/config.mjs";
 import { createSink } from "../lib/export.mjs";
 import { SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
-import { headersFrom, serviceName, tracesUrl } from "../lib/otlp.mjs";
+import { headersFrom, parseTraceparent, resourceFrom, tracesUrl } from "../lib/otlp.mjs";
 import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
+import { runTotals, sessionTotals } from "../lib/totals.mjs";
 import { createComplete } from "../lib/trial.mjs";
 
 export default function (pi: ExtensionAPI) {
@@ -84,14 +88,6 @@ export default function (pi: ExtensionAPI) {
 			// One file per process and session, so parallel workers never share one. It is the output
 			// without an endpoint and the fallback with one.
 			const file = join(dir, `${process.pid}-${session}${SPAN_FILE_SUFFIX}`);
-			sink = createSink({
-				url: tracesUrl(env),
-				headers: headersFrom(env),
-				serviceName: serviceName(env),
-				appendLine: (line: string) => appendFileSync(file, `${line}\n`),
-				fetch: (url: string, init: any) => globalThis.fetch(url, init),
-				onError: (message: string) => process.stderr.write(`meter: span export failed, kept in ${file}: ${message}\n`),
-			});
 			// A TRACEPARENT from the settings file is the trial: hang under it. Otherwise claim the
 			// trial folder or join the session that did (see joinTrial); the folder's trace-context
 			// wins over an inherited TRACEPARENT.
@@ -104,7 +100,26 @@ export default function (pi: ExtensionAPI) {
 				createExclusive: createComplete,
 				readFile: (p: string) => readFileSync(p, "utf8"),
 			});
-			tracer = createTracer({ write: (span: unknown) => sink.add(span), now: Date.now, newId, ...trial });
+			const traceId = parseTraceparent(trial.traceparent)?.traceId ?? trial.traceId;
+			const own = sessionTotals({ dir, id: `${process.pid}-${session}-${trial.sessionSpanId}`, traceId });
+			sink = createSink({
+				url: tracesUrl(env),
+				headers: headersFrom(env),
+				resource: resourceFrom(env),
+				totals: () => runTotals(dir, traceId),
+				appendLine: (line: string) => appendFileSync(file, `${line}\n`),
+				fetch: (url: string, init: any) => globalThis.fetch(url, init),
+				onError: (message: string) => process.stderr.write(`meter: span export failed, kept in ${file}: ${message}\n`),
+			});
+			tracer = createTracer({
+				write: (span: unknown) => {
+					own.add(span);
+					sink.add(span);
+				},
+				now: Date.now,
+				newId,
+				...trial,
+			});
 			// The session span is written once, so it carries the name the session has now; a later
 			// rename shows in the records, which read the name every time.
 			const name = ctx.sessionManager.getSessionName?.() || `session-${session}`;

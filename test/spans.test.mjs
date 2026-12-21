@@ -545,7 +545,7 @@ describe("real shape", () => {
 		tracer.shutdown();
 		assert.equal(spans.length, 3);
 
-		const req = JSON.parse(JSON.stringify(exportRequest(spans, { serviceName: "pi-meter" })));
+		const req = JSON.parse(JSON.stringify(exportRequest(spans, { "service.name": "pi-meter" })));
 		const sent = req.resourceSpans[0].scopeSpans[0].spans;
 		const ids = new Set(sent.map((s) => s.spanId));
 		for (const s of sent) {

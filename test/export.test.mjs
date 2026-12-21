@@ -15,7 +15,7 @@ function rig(options = {}) {
 	const sink = createSink({
 		url: null,
 		headers: {},
-		serviceName: "svc",
+		resource: { "service.name": "svc" },
 		appendLine: (line) => lines.push(line),
 		onError: (message) => errors.push(message),
 		...options,
@@ -144,7 +144,7 @@ describe("endpoint mode", () => {
 		const sink = createSink({
 			url: "http://h",
 			headers: {},
-			serviceName: "svc",
+			resource: { "service.name": "svc" },
 			appendLine: () => {
 				throw new Error("disk");
 			},
@@ -155,5 +155,47 @@ describe("endpoint mode", () => {
 		});
 		sink.add(span("1"));
 		await assert.doesNotReject(sink.flush());
+	});
+});
+
+describe("run totals", () => {
+	const resourceOf = (body) =>
+		Object.fromEntries(JSON.parse(body).resourceSpans[0].resource.attributes.map((a) => [a.key, a.value]));
+
+	test("are read again for every request, and sent beside the resource", async () => {
+		let calls = 0;
+		const { sink, calls: posts } = rig({ url: "http://x", fetch: ok, totals: () => ({ calls: ++calls }) });
+		sink.add(span("1"));
+		await sink.flush();
+		sink.add(span("2"));
+		await sink.flush();
+		assert.deepEqual(
+			posts.map((post) => resourceOf(post.init.body)),
+			[1, 2].map((n) => ({ "service.name": { stringValue: "svc" }, calls: { intValue: String(n) } })),
+		);
+	});
+
+	test("are left out of saved lines, which are sent later when the totals have moved on", async () => {
+		const { sink, lines } = rig({
+			url: "http://x",
+			fetch: async () => ({ ok: false, status: 500 }),
+			totals: () => ({ calls: 1 }),
+		});
+		sink.add(span("1"));
+		await sink.flush();
+		assert.deepEqual(resourceOf(lines[0]), { "service.name": { stringValue: "svc" } });
+	});
+
+	test("that cannot be read do not stop the spans", async () => {
+		const { sink, calls } = rig({
+			url: "http://x",
+			fetch: ok,
+			totals: () => {
+				throw new Error("gone");
+			},
+		});
+		sink.add(span("1"));
+		await sink.flush();
+		assert.equal(calls.length, 1);
 	});
 });

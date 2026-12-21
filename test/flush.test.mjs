@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
 import { flushDir } from "../lib/flush.mjs";
+import { attributes, exportRequest } from "../lib/otlp.mjs";
+import { sessionTotals } from "../lib/totals.mjs";
 
 const made = [];
 const temp = () => {
@@ -106,5 +108,24 @@ describe("flushDir", () => {
 		const missing = await flushDir({ dir: join(temp(), "nope"), url: "http://h", fetch });
 		assert.equal(missing.files, 0);
 		assert.equal(calls.length, 0);
+	});
+});
+
+describe("flushDir and run totals", () => {
+	const traceId = "a".repeat(32);
+	const saved = (id) => JSON.stringify(exportRequest([{ traceId: id, name: "chat m" }], { arm: "harness" }));
+	const resourceOf = (body) =>
+		Object.fromEntries(JSON.parse(body).resourceSpans[0].resource.attributes.map((a) => [a.key, a.value]));
+
+	test("adds the totals of each line's own run, read when it is sent", async () => {
+		const dir = temp();
+		const totals = sessionTotals({ dir, id: "s1", traceId });
+		totals.add({ name: "chat m", attributes: attributes({ "pi_meter.step": "llm", "pi_meter.cost_usd": 0.5 }) });
+		write(dir, "1-a.otlp.jsonl", [saved(traceId), saved("b".repeat(32))]);
+		const { fetch, calls } = fakeFetch();
+		await flushDir({ dir, url: "http://x", fetch });
+		assert.deepEqual(resourceOf(calls[0].body)["pi_meter.run.cost_usd"], { doubleValue: 0.5 });
+		assert.deepEqual(resourceOf(calls[0].body).arm, { stringValue: "harness" });
+		assert.equal("pi_meter.run.cost_usd" in resourceOf(calls[1].body), false, "another run's line gets no totals");
 	});
 });

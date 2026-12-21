@@ -100,7 +100,8 @@ under `pi_meter.*`.
   `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (used as is), the spans are POSTed when an agent run
   ends, when 500 are waiting, and when the session shuts down. `OTEL_EXPORTER_OTLP_HEADERS` (or
   `OTEL_EXPORTER_OTLP_TRACES_HEADERS`) adds request headers, and `OTEL_SERVICE_NAME` sets
-  the service name (default `pi-meter`). A send waits 2 seconds at most.
+  the service name (default `pi-meter`). `OTEL_RESOURCE_ATTRIBUTES` adds labels, see
+  [Labels and run totals](#labels-and-run-totals). A send waits 2 seconds at most.
 - Otherwise, and whenever a send fails, they are appended to
   `<folder>/<pid>-<session id>.otlp.jsonl`, one JSON `ExportTraceServiceRequest` per line,
   each written when its step ends, so a crash loses only what was still open. A failed send
@@ -137,6 +138,35 @@ twice. Run it after the sessions have ended: a running session may still append.
 Every span also has `pi_meter.step` (`session`, `agent`, `turn`, `llm` or `tool`). Steps still
 open when a session shuts down are written with `pi_meter.closed_at_shutdown=true`.
 `gen_ai.usage.input_tokens` counts cached tokens too (pi's own `input` does not).
+
+### Labels and run totals
+
+Every request says who sent it, in its OpenTelemetry resource. Two things go there besides the
+service name:
+
+- **Your labels**, from the standard `OTEL_RESOURCE_ATTRIBUTES` variable: `key=value` pairs
+  separated by commas, with `%2C` for a comma inside a value.
+- **What the whole run used so far**, over every session in the trace:
+
+  | attribute               | meaning                                                            |
+  | ----------------------- | ------------------------------------------------------------------ |
+  | `pi_meter.run.sessions` | sessions in the run                                                |
+  | `pi_meter.run.cost_usd` | dollars, all sessions                                              |
+  | `pi_meter.run.model_calls` | finished model calls                                            |
+  | `pi_meter.run.tool_errors` | tool calls that failed                                          |
+  | `pi_meter.run.waiting_s` | seconds in `bash` calls longer than 15 s: sleeps, polls, long tests |
+
+```bash
+export OTEL_RESOURCE_ATTRIBUTES="arm=harness,task=add-json-flag"
+```
+
+MLflow (3.18) shows each of these as a column in its trace list. Later requests replace earlier
+values, so a running trace is up to date and the last session to close leaves the final totals.
+
+Each session keeps its own totals in `<folder>/*.totals.json`, rewritten after every model and
+tool call, and adds up all of them when it sends. A session that is killed still counts, up to
+its last finished call. Span files saved without an endpoint hold the labels but not the totals:
+`pi-meter flush` adds those when it sends them.
 
 ### Joining a trace
 
@@ -182,7 +212,8 @@ settings once to `pi-meter.json`, and every session reads it when it starts:
 
 The keys are the environment variables above, with the same meaning: `PI_METER_SPANS_DIR`,
 `TRACEPARENT`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`,
-`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and `OTEL_SERVICE_NAME`.
+`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`, `OTEL_SERVICE_NAME` and
+`OTEL_RESOURCE_ATTRIBUTES`.
 Other keys are ignored. Values in the file win over the environment.
 
 pi-meter looks for the file in pi's agent dir (`$PI_CODING_AGENT_DIR`), then in
