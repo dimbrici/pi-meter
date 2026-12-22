@@ -12,7 +12,8 @@
  * OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, with
  * OTEL_EXPORTER_OTLP_HEADERS), sent when the agent run ends and at shutdown. Until they are
  * accepted, and without an endpoint for good, they are in <dir>/<pid>-<session id>.otlp.jsonl,
- * one ExportTraceServiceRequest per line, written when the step ends. Off by default: nothing
+ * one ExportTraceServiceRequest per line, written when the step ends; that file is also the send
+ * queue (../lib/flush.mjs). Off by default: nothing
  * extra is registered and no file is written.
  *
  * One folder is one trial, and its trace-context file holds the trial's trace context, so
@@ -39,18 +40,18 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { configPaths, readConfig } from "../lib/config.mjs";
 import { createSink } from "../lib/export.mjs";
-import { dropLines, SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
+import { SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
 import { meterFile, recordMeter } from "../lib/meter.mjs";
-import { headersFrom, parseTraceparent, resourceFrom, tracesUrl } from "../lib/otlp.mjs";
+import { headersFrom, resourceFrom, tracesUrl } from "../lib/otlp.mjs";
 import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
-import { runTotals, sessionTotals } from "../lib/totals.mjs";
+import { sessionTotals } from "../lib/totals.mjs";
 import { createComplete } from "../lib/trial.mjs";
 
 export default function (pi: ExtensionAPI) {
@@ -100,15 +101,16 @@ export default function (pi: ExtensionAPI) {
 				createExclusive: createComplete,
 				readFile: (p: string) => readFileSync(p, "utf8"),
 			});
-			const traceId = parseTraceparent(trial.traceparent)?.traceId ?? trial.traceId;
-			const own = sessionTotals({ dir, id: `${process.pid}-${session}-${trial.sessionSpanId}`, traceId });
+			const own = sessionTotals({
+				dir,
+				id: `${process.pid}-${session}-${trial.sessionSpanId}`,
+				traceId: trial.traceId,
+			});
 			sink = createSink({
+				file,
 				url: tracesUrl(env),
 				headers: headersFrom(env),
 				resource: resourceFrom(env),
-				totals: () => runTotals(dir, traceId),
-				appendLine: (line: string) => appendFileSync(file, `${line}\n`),
-				dropLines: (lines: string[]) => dropLines(file, lines),
 				fetch: (url: string, init: any) => globalThis.fetch(url, init),
 				onError: (message: string) => process.stderr.write(`meter: span export failed, kept in ${file}: ${message}\n`),
 			});

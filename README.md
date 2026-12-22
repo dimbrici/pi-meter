@@ -104,9 +104,11 @@ under `pi_meter.*`.
   [Labels and run totals](#labels-and-run-totals). A send waits 2 seconds at most.
 - Every span is first appended to `<folder>/<pid>-<session id>.otlp.jsonl`, one JSON
   `ExportTraceServiceRequest` per line, when its step ends, so a killed session loses only what
-  was still open. Spans the endpoint accepted are taken out again, and the file goes with the
-  last one: what is in it was not delivered. A failed send also prints one
-  `meter: span export failed, kept in <file>` line on stderr.
+  was still open. The file is the send queue: up to 500 lines from its head go out as one
+  request, lines the endpoint accepted are taken out, and the file goes with the last one, so
+  what is in it was not delivered. A failed send keeps the lines for the next one and prints one
+  `meter: span export failed, kept in <file>` line on stderr. A span that cannot be written to
+  the file is never sent.
 
 For MLflow:
 
@@ -121,10 +123,11 @@ Saved files can be sent later, once the endpoint is up, with the same variables 
 npx pi-meter flush [<folder>]   # default: the spans folder a session would use
 ```
 
-It POSTs every line of every `*.otlp.jsonl` file in the folder, in order, and renames a file
-to `*.otlp.jsonl.sent` once all its lines are accepted. When a send fails it rewrites the file
-to hold only the lines not yet accepted and exits 1, so running it again never sends a span
-twice. Run it after the sessions have ended: a running session may still append.
+It sends every `*.otlp.jsonl` file in the folder the same way, in order, up to 500 lines per
+request. Accepted lines are removed, and the file with the last one. When a send fails the file
+keeps the lines not yet accepted and the command exits 1, so running it again does not send an
+accepted span twice. Run it after the sessions have ended: two processes sending one file would
+lose lines.
 
 ### What a span has
 

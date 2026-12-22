@@ -64,7 +64,7 @@ describe("pi-meter flush", () => {
 		assert.equal(out.code, 0, out.stderr);
 		assert.match(out.stdout, /1 file, 1 request sent, 0 kept/);
 		assert.deepEqual(received, [{ url: "/v1/traces", header: "7", body: '{"resourceSpans":[]}' }]);
-		assert.deepEqual(readdirSync(dir), ["1-a.otlp.jsonl.sent"]);
+		assert.deepEqual(readdirSync(dir), []);
 	});
 
 	test("without a folder argument uses the spans folder pi-meter would use", async () => {
@@ -73,7 +73,7 @@ describe("pi-meter flush", () => {
 		writeFileSync(join(agent, "meter-spans", "1-a.otlp.jsonl"), "{}\n");
 		const out = await cli(["flush"], { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint, PI_CODING_AGENT_DIR: agent });
 		assert.equal(out.code, 0, out.stderr);
-		assert.deepEqual(readdirSync(join(agent, "meter-spans")), ["1-a.otlp.jsonl.sent"]);
+		assert.deepEqual(readdirSync(join(agent, "meter-spans")), []);
 	});
 
 	test("reads the endpoint, headers and folder from a pi-meter.json settings file", async () => {
@@ -93,7 +93,7 @@ describe("pi-meter flush", () => {
 		const out = await cli(["flush"], { PI_CODING_AGENT_DIR: agent, HOME: temp() });
 		assert.equal(out.code, 0, out.stderr);
 		assert.equal(received[0].header, "5");
-		assert.deepEqual(readdirSync(dir), ["1-a.otlp.jsonl.sent"]);
+		assert.deepEqual(readdirSync(dir), []);
 	});
 
 	test("exits 1 and keeps the file when the endpoint is down", async () => {
