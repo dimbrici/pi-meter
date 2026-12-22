@@ -130,6 +130,7 @@ describe("meter entry: step spans", () => {
 		"OTEL_EXPORTER_OTLP_HEADERS",
 		"OTEL_EXPORTER_OTLP_TRACES_HEADERS",
 		"OTEL_SERVICE_NAME",
+		"OTEL_RESOURCE_ATTRIBUTES",
 		"PI_METER_CONFIG",
 		"HOME",
 	];
@@ -319,6 +320,58 @@ describe("meter entry: step spans", () => {
 				["execute_tool bash", "agent run", "invoke_agent session-abc"],
 			);
 			assert.deepEqual(spanFiles(dir), [], "nothing on disk when the POST succeeds");
+		});
+
+		test("labels go out with every request, and the last session to close sends the run's totals", async () => {
+			process.env.PI_METER_SPANS_DIR = join(root, "spans");
+			process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:5000";
+			process.env.OTEL_RESOURCE_ATTRIBUTES = "arm=harness";
+			const resources = [];
+			globalThis.fetch = async (_url, init) => {
+				const { attributes } = JSON.parse(init.body).resourceSpans[0].resource;
+				resources.push(Object.fromEntries(attributes.map((a) => [a.key, Object.values(a.value)[0]])));
+				return { ok: true, status: 200 };
+			};
+			const start = async (id) => {
+				const handlers = load();
+				const manager = { getEntries: () => [], getSessionId: () => id, getSessionName: () => id };
+				await handlers.session_start({}, { cwd: root, sessionManager: manager });
+				return handlers;
+			};
+			const boss = await start("boss");
+			const worker = await start("worker");
+			await boss.message_end({ message: call(1_000).message });
+			await worker.message_end({ message: call(2_000).message });
+			await worker.tool_execution_start({ toolCallId: "c1", toolName: "bash" });
+			await worker.tool_execution_end({ toolCallId: "c1", isError: true });
+			// The worker is killed: no session_shutdown. What it used must still count.
+			await boss.session_shutdown({});
+			assert.deepEqual(resources.at(-1), {
+				"service.name": "pi-meter",
+				arm: "harness",
+				"pi_meter.run.sessions": "2",
+				"pi_meter.run.cost_usd": 0.2,
+				"pi_meter.run.model_calls": "2",
+				"pi_meter.run.tool_errors": "1",
+				"pi_meter.run.waiting_s": "0",
+			});
+		});
+
+		test("a killed session leaves its finished steps in the file", async () => {
+			const dir = join(root, "spans");
+			process.env.PI_METER_SPANS_DIR = dir;
+			process.env.OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:5000";
+			globalThis.fetch = async () => ({ ok: true, status: 200 });
+			const handlers = load();
+			await handlers.session_start({}, ctxOf([]));
+			await handlers.agent_start({});
+			await handlers.tool_execution_start({ toolCallId: "c1", toolName: "bash" });
+			await handlers.tool_execution_end({ toolCallId: "c1", isError: false });
+			// Killed here: no agent_end, no session_shutdown.
+			assert.deepEqual(
+				spansIn(dir).map((span) => span.name),
+				["execute_tool bash"],
+			);
 		});
 
 		test("a failed POST keeps the spans in the file and reports on stderr", async () => {

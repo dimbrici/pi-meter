@@ -421,6 +421,7 @@ describe("joinTrial", () => {
 		const second = joinTrial({ dir: "/spans", newId, ...f });
 		assert.equal(second.traceparent, formatTraceparent(first.traceId, first.sessionSpanId));
 		assert.notEqual(second.sessionSpanId, first.sessionSpanId);
+		assert.equal(second.traceId, first.traceId, "the trace it joined, not the one it offered");
 	});
 	test("the claim comes before the read, so two sessions can never both start a trace", () => {
 		// The file appears between the second session's ids and its claim: it must still join.
@@ -545,7 +546,7 @@ describe("real shape", () => {
 		tracer.shutdown();
 		assert.equal(spans.length, 3);
 
-		const req = JSON.parse(JSON.stringify(exportRequest(spans, { serviceName: "pi-meter" })));
+		const req = JSON.parse(JSON.stringify(exportRequest(spans, { "service.name": "pi-meter" })));
 		const sent = req.resourceSpans[0].scopeSpans[0].spans;
 		const ids = new Set(sent.map((s) => s.spanId));
 		for (const s of sent) {

@@ -10,8 +10,8 @@ import {
 	headersFrom,
 	nanos,
 	parseTraceparent,
+	resourceFrom,
 	SCHEMA_URL,
-	serviceName,
 	tracesUrl,
 } from "../lib/otlp.mjs";
 
@@ -87,7 +87,7 @@ describe("nanos", () => {
 describe("exportRequest", () => {
 	test("wraps spans in resource and scope with the schema url", () => {
 		const spans = [{ spanId: SPAN }];
-		assert.deepEqual(exportRequest(spans, { serviceName: "svc" }), {
+		assert.deepEqual(exportRequest(spans, { "service.name": "svc" }), {
 			resourceSpans: [
 				{
 					resource: { attributes: [{ key: "service.name", value: { stringValue: "svc" } }] },
@@ -147,10 +147,25 @@ describe("headersFrom", () => {
 	});
 });
 
-describe("serviceName", () => {
-	test("OTEL_SERVICE_NAME or pi-meter", () => {
-		assert.equal(serviceName({ OTEL_SERVICE_NAME: "mine" }), "mine");
-		assert.equal(serviceName({ OTEL_SERVICE_NAME: "" }), "pi-meter");
-		assert.equal(serviceName({}), "pi-meter");
+describe("resourceFrom", () => {
+	test("the service name comes from OTEL_SERVICE_NAME, else pi-meter", () => {
+		assert.deepEqual(resourceFrom({ OTEL_SERVICE_NAME: "mine" }), { "service.name": "mine" });
+		assert.deepEqual(resourceFrom({ OTEL_SERVICE_NAME: "" }), { "service.name": "pi-meter" });
+		assert.deepEqual(resourceFrom({}), { "service.name": "pi-meter" });
+	});
+
+	test("OTEL_RESOURCE_ATTRIBUTES adds labels, percent-decoded, and skips what is not key=value", () => {
+		assert.deepEqual(resourceFrom({ OTEL_RESOURCE_ATTRIBUTES: "arm=harness, task=add%2Cflag,broken,=x,url=a=b" }), {
+			"service.name": "pi-meter",
+			arm: "harness",
+			task: "add,flag",
+			url: "a=b",
+		});
+	});
+
+	test("a service.name among the labels counts, but OTEL_SERVICE_NAME wins over it", () => {
+		const OTEL_RESOURCE_ATTRIBUTES = "service.name=label";
+		assert.equal(resourceFrom({ OTEL_RESOURCE_ATTRIBUTES })["service.name"], "label");
+		assert.equal(resourceFrom({ OTEL_RESOURCE_ATTRIBUTES, OTEL_SERVICE_NAME: "mine" })["service.name"], "mine");
 	});
 });
