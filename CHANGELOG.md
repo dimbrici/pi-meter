@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/dimbrici/pi-meter/compare/v0.4.0...v0.5.0) (2026-12-22)
+
+
+### Features
+
+* send labels and run totals with every span request ([#14](https://github.com/dimbrici/pi-meter/issues/14)) ([1797d2d](https://github.com/dimbrici/pi-meter/commit/1797d2de559138d7278e0547b2b35b724952bddc))
+
 ## [0.4.0](https://github.com/dimbrici/pi-meter/compare/v0.3.0...v0.4.0) (2026-12-19)
 
 
