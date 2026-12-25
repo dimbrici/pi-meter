@@ -177,6 +177,8 @@ describe("meter entry: step spans", () => {
 			"message_end",
 			"tool_execution_start",
 			"tool_execution_end",
+			"session_before_compact",
+			"session_compact",
 			"agent_settled",
 		]) {
 			assert.equal(typeof handlers[event], "function", event);
@@ -202,6 +204,37 @@ describe("meter entry: step spans", () => {
 			attrOf(spans[3], "gen_ai.agent.name"),
 			"session-abc",
 			"the span agent is the session name, or session-<id> without one",
+		);
+	});
+
+	test("a compaction's model call is in the spans and in the session's run totals, once", async () => {
+		const dir = join(root, "spans");
+		process.env.PI_METER_SPANS_DIR = dir;
+		const handlers = load();
+		const ctx = { ...ctxOf([call(1_000)]), model: { provider: "p1", id: "m1" } };
+		const usage = { input: 40, output: 8, cost: { total: 0.5 } };
+		await handlers.session_start({}, ctx);
+		await handlers.message_end({ message: { role: "assistant", model: "m1", usage: { cost: { total: 0.25 } } } });
+		const before = await handlers.session_before_compact({}, ctx);
+		assert.equal(before, undefined, "returning a value here would change the compaction");
+		await new Promise((done) => setTimeout(done, 20));
+		await handlers.session_compact({ compactionEntry: { type: "compaction", usage } }, ctx);
+		await handlers.session_shutdown({});
+		const calls = spansIn(dir).filter((span) => attrOf(span, "pi_meter.step") === "llm");
+		assert.deepEqual(
+			calls.map((span) => [span.name, attrOf(span, "pi_meter.cost_usd")]),
+			[
+				["chat m1", 0.25],
+				["chat m1", 0.5],
+			],
+		);
+		const [totals] = readdirSync(dir).filter((name) => name.endsWith(".totals.json"));
+		const used = JSON.parse(readFileSync(join(dir, totals), "utf8"));
+		assert.equal(used.cost_usd, 0.75);
+		assert.equal(used.model_calls, 2);
+		assert.ok(
+			BigInt(calls[1].endTimeUnixNano) - BigInt(calls[1].startTimeUnixNano) >= 10_000_000n,
+			"it has a duration",
 		);
 	});
 

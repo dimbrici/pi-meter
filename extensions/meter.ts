@@ -8,7 +8,8 @@
  *
  * Opt-in step spans (see ../lib/spans.mjs): with PI_METER_SPANS_DIR set, or a meter-spans
  * folder in the pi agent dir, it also records one OpenTelemetry span per finished step
- * (session, agent run, turn, model call, tool call). They go to the OTLP endpoint named by
+ * (session, agent run, turn, model call, tool call); a compaction's summary call is a model
+ * call too. They go to the OTLP endpoint named by
  * OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, with
  * OTEL_EXPORTER_OTLP_HEADERS), sent when the agent run ends and at shutdown. Until they are
  * accepted, and without an endpoint for good, they are in <dir>/<pid>-<session id>.otlp.jsonl,
@@ -164,6 +165,17 @@ export default function (pi: ExtensionAPI) {
 		pi.on("message_end", async (event: any) => {
 			if (event?.message?.role === "assistant") guard((t) => t.assistantEnd(event.message));
 		});
+		// Returns nothing: a value here would cancel or replace pi's compaction.
+		pi.on("session_before_compact", async () => guard((t) => t.compactionStart()));
+		pi.on("session_compact", async (event: any, ctx: any) =>
+			guard((t) =>
+				t.compaction({
+					provider: ctx?.model?.provider,
+					model: ctx?.model?.id,
+					usage: event?.compactionEntry?.usage,
+				}),
+			),
+		);
 		pi.on("tool_execution_start", async (event: any) => guard((t) => t.toolStart(event ?? {})));
 		pi.on("tool_execution_end", async (event: any) => guard((t) => t.toolEnd(event ?? {})));
 		pi.on("session_shutdown", async () => {
