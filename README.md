@@ -139,6 +139,12 @@ lose lines.
 | model call | `chat <model>`         | client   | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.*` tokens, `gen_ai.response.finish_reasons`, `pi_meter.cost_usd`; on error `error.type=provider_error` and status ERROR |
 | tool call  | `execute_tool <tool>`  | internal | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `pi_meter.parent_tool_call_id`; on error `error.type=tool_error` and status ERROR                                                                                   |
 
+When pi compacts (summarizes older context), its summary call is a model call too, marked
+`pi_meter.compaction=true`, so it counts in the run totals. It carries the usage pi saved in
+the session's `compaction` entry and the session's model. A compaction an extension wrote
+without reporting usage has no span. A compaction that needed two
+requests is one span with their combined usage.
+
 Every span also has `pi_meter.step` (`session`, `agent`, `turn`, `llm` or `tool`). Steps still
 open when a session shuts down are written with `pi_meter.closed_at_shutdown=true`.
 `gen_ai.usage.input_tokens` counts cached tokens too (pi's own `input` does not).

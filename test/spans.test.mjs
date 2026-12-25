@@ -559,3 +559,52 @@ describe("real shape", () => {
 		assert.equal(sent.filter((s) => s.parentSpanId === undefined).length, 1, "only the session span is a root");
 	});
 });
+
+describe("compaction", () => {
+	const usage = { input: 40, output: 8, cacheRead: 2, cacheWrite: 0, cost: { total: 0.5 } };
+	const summary = { provider: "p1", model: "m1", usage };
+
+	test("a compaction with usage is a model call of its own, from its provider request on", () => {
+		const r = rig();
+		r.tracer.sessionStart({ sessionId: "s" });
+		r.at(1100);
+		r.tracer.providerRequest();
+		r.at(1900);
+		r.tracer.compaction(summary);
+		const span = byName(r.spans(), "chat m1");
+		assert.equal(span.kind, CLIENT);
+		assert.deepEqual(ms(span), [1100, 1900]);
+		assert.equal(attrs(span)["pi_meter.step"], "llm");
+		assert.equal(attrs(span)["pi_meter.compaction"], true);
+		assert.equal(attrs(span)["pi_meter.cost_usd"], 0.5);
+		assert.equal(attrs(span)["gen_ai.usage.input_tokens"], 42);
+		assert.equal(attrs(span)["gen_ai.usage.output_tokens"], 8);
+	});
+
+	test("one without usage made no call of its own and gets no span", () => {
+		const r = rig();
+		r.tracer.sessionStart({ sessionId: "s" });
+		r.tracer.compaction({ provider: "p1", model: "m1" });
+		assert.deepEqual(r.spans(), []);
+	});
+
+	for (const [name, end] of [
+		["a compaction", (t) => t.compaction(summary)],
+		["a compaction without usage", (t) => t.compaction({})],
+		["a failed compaction", (t) => t.compactionFailed()],
+	]) {
+		test(`the model call after ${name} starts at its own provider request`, () => {
+			const r = rig();
+			r.tracer.sessionStart({ sessionId: "s" });
+			r.at(1100);
+			r.tracer.providerRequest();
+			r.at(1500);
+			end(r.tracer);
+			r.at(1700);
+			r.tracer.providerRequest();
+			r.at(2000);
+			r.tracer.assistantEnd({ model: "next", usage: {} });
+			assert.deepEqual(ms(byName(r.spans(), "chat next")), [1700, 2000]);
+		});
+	}
+});
