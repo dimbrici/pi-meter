@@ -564,11 +564,11 @@ describe("compaction", () => {
 	const usage = { input: 40, output: 8, cacheRead: 2, cacheWrite: 0, cost: { total: 0.5 } };
 	const summary = { provider: "p1", model: "m1", usage };
 
-	test("a compaction with usage is a model call of its own, from its provider request on", () => {
+	test("a compaction with usage is a model call of its own, from the moment pi starts compacting", () => {
 		const r = rig();
 		r.tracer.sessionStart({ sessionId: "s" });
 		r.at(1100);
-		r.tracer.providerRequest();
+		r.tracer.compactionStart(); // pi fires no provider request hook for its summary call
 		r.at(1900);
 		r.tracer.compaction(summary);
 		const span = byName(r.spans(), "chat m1");
@@ -581,30 +581,22 @@ describe("compaction", () => {
 		assert.equal(attrs(span)["gen_ai.usage.output_tokens"], 8);
 	});
 
+	test("a start left by a failed compaction does not stretch the next one", () => {
+		const r = rig();
+		r.tracer.sessionStart({ sessionId: "s" });
+		r.at(1100);
+		r.tracer.compactionStart();
+		r.at(1500);
+		r.tracer.compactionStart();
+		r.at(1900);
+		r.tracer.compaction(summary);
+		assert.deepEqual(ms(byName(r.spans(), "chat m1")), [1500, 1900]);
+	});
+
 	test("one without usage made no call of its own and gets no span", () => {
 		const r = rig();
 		r.tracer.sessionStart({ sessionId: "s" });
 		r.tracer.compaction({ provider: "p1", model: "m1" });
 		assert.deepEqual(r.spans(), []);
 	});
-
-	for (const [name, end] of [
-		["a compaction", (t) => t.compaction(summary)],
-		["a compaction without usage", (t) => t.compaction({})],
-		["a failed compaction", (t) => t.compactionFailed()],
-	]) {
-		test(`the model call after ${name} starts at its own provider request`, () => {
-			const r = rig();
-			r.tracer.sessionStart({ sessionId: "s" });
-			r.at(1100);
-			r.tracer.providerRequest();
-			r.at(1500);
-			end(r.tracer);
-			r.at(1700);
-			r.tracer.providerRequest();
-			r.at(2000);
-			r.tracer.assistantEnd({ model: "next", usage: {} });
-			assert.deepEqual(ms(byName(r.spans(), "chat next")), [1700, 2000]);
-		});
-	}
 });

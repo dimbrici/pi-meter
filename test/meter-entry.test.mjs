@@ -177,8 +177,8 @@ describe("meter entry: step spans", () => {
 			"message_end",
 			"tool_execution_start",
 			"tool_execution_end",
+			"session_before_compact",
 			"session_compact",
-			"session_compact_failed",
 			"agent_settled",
 		]) {
 			assert.equal(typeof handlers[event], "function", event);
@@ -215,6 +215,9 @@ describe("meter entry: step spans", () => {
 		const usage = { input: 40, output: 8, cost: { total: 0.5 } };
 		await handlers.session_start({}, ctx);
 		await handlers.message_end({ message: { role: "assistant", model: "m1", usage: { cost: { total: 0.25 } } } });
+		const before = await handlers.session_before_compact({}, ctx);
+		assert.equal(before, undefined, "returning a value here would change the compaction");
+		await new Promise((done) => setTimeout(done, 20));
 		await handlers.session_compact({ compactionEntry: { type: "compaction", usage } }, ctx);
 		await handlers.session_shutdown({});
 		const calls = spansIn(dir).filter((span) => attrOf(span, "pi_meter.step") === "llm");
@@ -229,6 +232,10 @@ describe("meter entry: step spans", () => {
 		const used = JSON.parse(readFileSync(join(dir, totals), "utf8"));
 		assert.equal(used.cost_usd, 0.75);
 		assert.equal(used.model_calls, 2);
+		assert.ok(
+			BigInt(calls[1].endTimeUnixNano) - BigInt(calls[1].startTimeUnixNano) >= 10_000_000n,
+			"it has a duration",
+		);
 	});
 
 	test("the session span carries pi's session name when it has one", async () => {

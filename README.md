@@ -141,8 +141,10 @@ lose lines.
 
 When pi compacts (summarizes older context), its summary call is a model call too, marked
 `pi_meter.compaction=true`, so it counts in the run totals. It carries the usage pi saved in
-the session's `compaction` entry and the session's model. A compaction an extension wrote
-without reporting usage has no span. A compaction that needed two
+the session's `compaction` entry and the session's model. These have no span, and so are
+not in the run totals: a compaction that failed or was aborted (pi saves no usage for it), one
+an extension wrote without reporting usage, and a `compaction` entry an extension returns from
+a turn hook, which pi saves without announcing a compaction. A compaction that needed two
 requests is one span with their combined usage.
 
 Every span also has `pi_meter.step` (`session`, `agent`, `turn`, `llm` or `tool`). Steps still
