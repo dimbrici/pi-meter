@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/dimbrici/pi-meter/compare/v0.5.0...v0.5.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* count compaction summary calls in spans and run totals ([#16](https://github.com/dimbrici/pi-meter/issues/16)) ([bfa93f8](https://github.com/dimbrici/pi-meter/commit/bfa93f89d266993639f1f3eb1511971c3c3fb1d4))
+
 ## [0.5.0](https://github.com/dimbrici/pi-meter/compare/v0.4.0...v0.5.0) (2026-12-22)
 
 
