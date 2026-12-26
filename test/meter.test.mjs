@@ -5,7 +5,17 @@
 // over arbitrary entries (see ./property.mjs for replaying a failure).
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -261,11 +271,34 @@ describe("meterOf: properties", () => {
 describe("meterFile", () => {
 	let root;
 	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "meter-file-test-"));
+		root = realpathSync(mkdtempSync(join(tmpdir(), "meter-file-test-")));
 	});
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 	const home = join(tmpdir(), "meter-home");
 	const plain = { env: {}, home };
+	const git = (cwd, ...args) => {
+		const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+		delete env.GIT_DIR;
+		delete env.GIT_WORK_TREE;
+		delete env.GIT_COMMON_DIR;
+		return execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+	};
+	const makeRepo = (dir, files = {}) => {
+		mkdirSync(dir, { recursive: true });
+		git(dir, "init", "-q");
+		git(dir, "config", "user.email", "test@example.com");
+		git(dir, "config", "user.name", "Test");
+		git(dir, "config", "commit.gpgsign", "false");
+		writeFileSync(join(dir, "README.md"), "repo\n");
+		for (const [path, text] of Object.entries(files)) {
+			const full = join(dir, path);
+			mkdirSync(join(full, ".."), { recursive: true });
+			writeFileSync(full, text);
+		}
+		git(dir, "add", "-A");
+		git(dir, "commit", "-q", "-m", "init");
+		return dir;
+	};
 
 	test("in a project with .planning/ it is .planning/meter/<name>.jsonl", () => {
 		mkdirSync(join(root, ".planning"));
@@ -285,6 +318,131 @@ describe("meterFile", () => {
 	test("an empty name becomes session", () => {
 		assert.equal(meterFile(root, "", plain).endsWith(join("meter", "session.jsonl")), true);
 		assert.equal(meterFile(root, undefined, plain).endsWith(join("meter", "session.jsonl")), true);
+	});
+
+	test("a real main repo root and subfolder keep today's behaviour", () => {
+		const main = makeRepo(join(root, "main"), { "sub/file.txt": "sub\n" });
+		mkdirSync(join(main, ".planning"));
+		assert.equal(meterFile(main, "w", plain), join(main, ".planning", "meter", "w.jsonl"));
+		mkdirSync(join(main, "sub", ".planning"));
+		assert.equal(meterFile(join(main, "sub"), "w", plain), join(main, "sub", ".planning", "meter", "w.jsonl"));
+		mkdirSync(join(main, "sub", "plain"));
+		assert.equal(meterFile(join(main, "sub", "plain"), "w", plain), join(home, ".pi", "agent", "meter", "w.jsonl"));
+	});
+
+	test("a linked worktree root writes to the main checkout's .planning/meter", () => {
+		const main = makeRepo(join(root, "main"));
+		mkdirSync(join(main, ".planning"));
+		const wt = join(root, "wt");
+		git(main, "worktree", "add", "-q", wt, "-b", "work");
+		mkdirSync(join(wt, ".planning"));
+		assert.equal(meterFile(wt, "w", plain), join(main, ".planning", "meter", "w.jsonl"));
+	});
+
+	test("a linked worktree subfolder maps to the same subfolder in the main checkout", () => {
+		const main = makeRepo(join(root, "main"), { "sub/file.txt": "sub\n" });
+		mkdirSync(join(main, ".planning"));
+		mkdirSync(join(main, "sub", ".planning"));
+		const wt = join(root, "wt");
+		git(main, "worktree", "add", "-q", wt, "-b", "work");
+		mkdirSync(join(wt, "sub", ".planning"));
+		mkdirSync(join(main, "sub", "other"));
+		assert.equal(meterFile(join(wt, "sub"), "w", plain), join(main, "sub", ".planning", "meter", "w.jsonl"));
+		assert.equal(
+			meterFile(join(wt, "sub", "other"), "w", plain),
+			join(home, ".pi", "agent", "meter", "w.jsonl"),
+			"a subfolder of the main checkout without .planning/ goes to home, not the repo root",
+		);
+	});
+
+	test("a linked worktree whose main folder has no .planning/ goes to home, even if the worktree has one", () => {
+		const main = makeRepo(join(root, "main"));
+		const wt = join(root, "wt");
+		git(main, "worktree", "add", "-q", wt, "-b", "work");
+		mkdirSync(join(wt, ".planning"));
+		assert.equal(meterFile(wt, "w", plain), join(home, ".pi", "agent", "meter", "w.jsonl"));
+	});
+
+	test("a record written from a linked worktree survives git worktree remove", () => {
+		const main = makeRepo(join(root, "main"));
+		mkdirSync(join(main, ".planning"));
+		const wt = join(root, "wt");
+		git(main, "worktree", "add", "-q", wt, "-b", "work");
+		const file = meterFile(wt, "worker-1", plain);
+		recordMeter({
+			file,
+			entries: [billed({ input: 1, output: 2, cost: 0.25 })],
+			session: "s",
+			agent: "worker-1",
+			cwd: wt,
+			now: new Date(T0),
+		});
+		git(main, "worktree", "remove", wt);
+		const record = JSON.parse(readFileSync(file, "utf8").trim());
+		assert.equal(file, join(main, ".planning", "meter", "worker-1.jsonl"));
+		assert.equal(record.cwd, wt);
+	});
+
+	test("PI_METER_DIR wins over a linked worktree's main checkout", () => {
+		const main = makeRepo(join(root, "main"));
+		mkdirSync(join(main, ".planning"));
+		const wt = join(root, "wt");
+		git(main, "worktree", "add", "-q", wt, "-b", "work");
+		assert.equal(meterFile(wt, "w", { env: { PI_METER_DIR: "/data/m" }, home }), join("/data/m", "w.jsonl"));
+	});
+
+	test("a non-repo folder keeps today's behaviour", () => {
+		const plainDir = join(root, "plain");
+		mkdirSync(join(plainDir, ".planning"), { recursive: true });
+		assert.equal(meterFile(plainDir, "w", plain), join(plainDir, ".planning", "meter", "w.jsonl"));
+		assert.equal(meterFile(root, "w", plain), join(home, ".pi", "agent", "meter", "w.jsonl"));
+	});
+
+	test("a submodule keeps today's behaviour, not the main checkout's .planning", () => {
+		const origin = makeRepo(join(root, "origin"));
+		const main = makeRepo(join(root, "main"));
+		mkdirSync(join(main, ".planning"));
+		git(main, "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, "mod");
+		git(main, "commit", "-q", "-m", "add submodule");
+		const mod = join(main, "mod");
+		assert.equal(meterFile(mod, "w", plain), join(home, ".pi", "agent", "meter", "w.jsonl"));
+		mkdirSync(join(mod, ".planning"));
+		assert.equal(meterFile(mod, "w", plain), join(mod, ".planning", "meter", "w.jsonl"));
+	});
+
+	test("a bare repo with a linked worktree keeps today's behaviour", () => {
+		const source = makeRepo(join(root, "source"));
+		const bare = join(root, "bare.git");
+		git(root, "clone", "-q", "--bare", source, bare);
+		const wt = join(root, "bare-wt");
+		git(bare, "worktree", "add", "-q", wt, "-b", "bare-work");
+		mkdirSync(join(root, ".planning"));
+		assert.equal(meterFile(wt, "w", plain), join(home, ".pi", "agent", "meter", "w.jsonl"));
+	});
+
+	test("GIT_DIR in the environment is ignored when asking git about the cwd", () => {
+		const main = makeRepo(join(root, "main"));
+		mkdirSync(join(main, ".planning"));
+		const wt = join(root, "wt");
+		git(main, "worktree", "add", "-q", wt, "-b", "work");
+		const saved = process.env.GIT_DIR;
+		process.env.GIT_DIR = join(root, "elsewhere.git");
+		try {
+			assert.equal(meterFile(wt, "w", { home }), join(main, ".planning", "meter", "w.jsonl"));
+		} finally {
+			if (saved === undefined) delete process.env.GIT_DIR;
+			else process.env.GIT_DIR = saved;
+		}
+	});
+
+	test("a symlinked cwd uses its real path to find the linked worktree", () => {
+		const main = makeRepo(join(root, "main"));
+		mkdirSync(join(main, ".planning"));
+		const wt = join(root, "wt");
+		git(main, "worktree", "add", "-q", wt, "-b", "work");
+		const link = join(root, "link");
+		symlinkSync(wt, link);
+		assert.equal(meterFile(link, "w", plain), join(main, ".planning", "meter", "w.jsonl"));
 	});
 });
 

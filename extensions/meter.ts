@@ -3,8 +3,10 @@
  *
  * Each time the agent settles it appends the session's running totals (calls, tokens,
  * dollars, context size, models) to a JSON-lines file, <agent name>.jsonl: see meterFile
- * in ../lib/meter.mjs for where. The name is pi's session name (`pi --name`, `/name`),
- * or session-<id> for a session without one.
+ * in ../lib/meter.mjs for where. A session in a linked git worktree records into the
+ * matching folder in the main checkout, so its record stays when the worktree is removed.
+ * The name is pi's session name (`pi --name`, `/name`), or session-<id> for a session
+ * without one.
  *
  * Opt-in step spans (see ../lib/spans.mjs): with PI_METER_SPANS_DIR set, or a meter-spans
  * folder in the pi agent dir, it also records one OpenTelemetry span per finished step

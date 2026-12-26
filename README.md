@@ -32,6 +32,10 @@ is the first that applies:
 2. `<project>/.planning/meter/`, when the project has a `.planning/` folder;
 3. `~/.pi/agent/meter/`.
 
+A session in a linked git worktree uses the matching folder in the main checkout as
+`<project>`. If that folder has `.planning/`, the record is written there and stays when
+the worktree is removed; otherwise it goes to `~/.pi/agent/meter/`.
+
 ### Naming records from tmux or herdr
 
 pi-meter knows nothing about terminals or agent managers. Whatever starts pi passes the name.
