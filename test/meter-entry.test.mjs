@@ -145,6 +145,40 @@ describe("meter entry", () => {
 		assert.equal(recordsOf().length, 1);
 	});
 
+	test("a resumed session with no new work writes nothing at shutdown", async () => {
+		const handlers = load();
+		const entries = [call(1_000)];
+		const ctx = ctxOf(entries);
+		await handlers.session_start({}, ctx);
+		await handlers.session_shutdown({}, ctx);
+		assert.equal(existsSync(join(root, ".planning", "meter", "session-abc.jsonl")), false);
+
+		entries.push({
+			type: "usage",
+			id: "u1",
+			timestamp: new Date(2_000).toISOString(),
+			kind: "title",
+			usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 4, cost: { total: 0.01 } },
+		});
+		await handlers.session_shutdown({}, ctx);
+		const [record] = recordsOf();
+		assert.equal(record.calls, 1);
+		assert.equal(record.totalTokens, 16);
+	});
+
+	test("an empty session still records on its first new call", async () => {
+		const handlers = load();
+		const entries = [];
+		const ctx = ctxOf(entries);
+		await handlers.session_start({}, ctx);
+		await handlers.session_shutdown({}, ctx);
+		assert.equal(existsSync(join(root, ".planning", "meter", "session-abc.jsonl")), false);
+
+		entries.push(call(1_000));
+		await handlers.session_shutdown({}, ctx);
+		assert.equal(recordsOf().length, 1);
+	});
+
 	test("a failing record write never throws out of turn_end", async () => {
 		const handlers = load();
 		writeFileSync(join(root, ".planning", "meter"), "not a folder\n");
@@ -303,8 +337,10 @@ describe("meter entry: step spans", () => {
 	test("the meter's own record is still written when spans are on", async () => {
 		process.env.PI_METER_SPANS_DIR = join(root, "spans");
 		const handlers = load();
-		const ctx = ctxOf([call(1_000)]);
+		const entries = [];
+		const ctx = ctxOf(entries);
 		await handlers.session_start({}, ctx);
+		entries.push(call(1_000));
 		await handlers.agent_settled({}, ctx);
 		assert.equal(recordsOf().length, 1);
 	});
@@ -559,10 +595,12 @@ describe("meter entry: step spans", () => {
 		process.env.PI_METER_SPANS_DIR = join(root, "not-a-dir", "spans");
 		writeFileSync(join(root, "not-a-dir"), "a file where the folder should be");
 		const handlers = load();
-		const ctx = ctxOf([call(1_000)]);
+		const entries = [];
+		const ctx = ctxOf(entries);
 		await assert.doesNotReject(async () => handlers.session_start({}, ctx));
 		await assert.doesNotReject(async () => handlers.agent_start({}));
 		await assert.doesNotReject(async () => handlers.session_shutdown({}));
+		entries.push(call(1_000));
 		await handlers.agent_settled({}, ctx);
 		assert.equal(recordsOf().length, 1, "the meter keeps recording");
 	});

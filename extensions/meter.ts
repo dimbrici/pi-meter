@@ -50,7 +50,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { configPaths, readConfig } from "../lib/config.mjs";
 import { createSink } from "../lib/export.mjs";
 import { SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
-import { meterFile, recordMeter } from "../lib/meter.mjs";
+import { meterFile, meterOf, recordMeter } from "../lib/meter.mjs";
 import { headersFrom, resourceFrom, tracesUrl } from "../lib/otlp.mjs";
 import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
 import { sessionTotals } from "../lib/totals.mjs";
@@ -83,7 +83,12 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event: any, ctx: any) => {
-		last = undefined;
+		try {
+			// A resumed session starts with what it already has; only new work records a line.
+			last = meterOf(ctx?.sessionManager?.getEntries?.() ?? []);
+		} catch {
+			last = undefined;
+		}
 		if (!dir) return;
 		try {
 			const session = ctx.sessionManager.getSessionId();

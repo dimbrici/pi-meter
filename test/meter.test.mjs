@@ -444,6 +444,24 @@ describe("meterFile", () => {
 		symlinkSync(wt, link);
 		assert.equal(meterFile(link, "w", plain), join(main, ".planning", "meter", "w.jsonl"));
 	});
+
+	test("a hung git falls back to today's behaviour within a few seconds", () => {
+		const bin = join(root, "bin");
+		mkdirSync(bin, { recursive: true });
+		const fake = join(bin, "git");
+		writeFileSync(fake, "#!/bin/sh\nexec sleep 8\n", { mode: 0o755 });
+		const plainDir = join(root, "hang");
+		mkdirSync(join(plainDir, ".planning"), { recursive: true });
+		const saved = process.env.PATH;
+		process.env.PATH = `${bin}:${saved ?? ""}`;
+		try {
+			const started = Date.now();
+			assert.equal(meterFile(plainDir, "w", plain), join(plainDir, ".planning", "meter", "w.jsonl"));
+			assert.ok(Date.now() - started < 5_000, "the git lookup must time out instead of hanging");
+		} finally {
+			process.env.PATH = saved;
+		}
+	});
 });
 
 describe("recordMeter", () => {
