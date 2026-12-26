@@ -1,12 +1,12 @@
 /**
  * Record what each pi session costs.
  *
- * Each time the agent settles it appends the session's running totals (calls, tokens,
- * dollars, context size, models) to a JSON-lines file, <agent name>.jsonl: see meterFile
- * in ../lib/meter.mjs for where. A session in a linked git worktree records into the
- * matching folder in the main checkout, so its record stays when the worktree is removed.
- * The name is pi's session name (`pi --name`, `/name`), or session-<id> for a session
- * without one.
+ * When a turn ends, the agent settles, a compaction ends, or the session shuts down it
+ * appends the session's running totals (calls, tokens, dollars, context size, models) to
+ * a JSON-lines file, <agent name>.jsonl, when there is something new: see meterFile in
+ * ../lib/meter.mjs for where. A session in a linked git worktree records into the matching
+ * folder in the main checkout, so its record stays when the worktree is removed. The name
+ * is pi's session name (`pi --name`, `/name`), or session-<id> for a session without one.
  *
  * Opt-in step spans (see ../lib/spans.mjs): with PI_METER_SPANS_DIR set, or a meter-spans
  * folder in the pi agent dir, it also records one OpenTelemetry span per finished step
@@ -16,8 +16,7 @@
  * OTEL_EXPORTER_OTLP_HEADERS), sent when the agent run ends and at shutdown. Until they are
  * accepted, and without an endpoint for good, they are in <dir>/<pid>-<session id>.otlp.jsonl,
  * one ExportTraceServiceRequest per line, written when the step ends; that file is also the send
- * queue (../lib/flush.mjs). Off by default: nothing
- * extra is registered and no file is written.
+ * queue (../lib/flush.mjs). Off by default: no span is recorded and no span file is written.
  *
  * One folder is one trial, and its trace-context file holds the trial's trace context, so
  * every session in the folder joins one trace and no other program needs to know about
@@ -136,7 +135,9 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
-	pi.on("agent_settled", async (_event: any, ctx: any) => {
+	/** Append the session's record when its totals changed; never disturb the session. */
+	const recordSession = (ctx: any) => {
+		if (!ctx) return;
 		try {
 			const session = ctx.sessionManager.getSessionId();
 			// Read every time: a session can be named or renamed part way.
@@ -153,6 +154,29 @@ export default function (pi: ExtensionAPI) {
 		} catch (error: any) {
 			process.stderr.write(`meter: ${error?.message ?? error}\n`);
 		}
+	};
+
+	pi.on("agent_settled", async (_event: any, ctx: any) => recordSession(ctx));
+	pi.on("turn_end", async (_event: any, ctx: any) => {
+		recordSession(ctx);
+		guard((t) => t.turnEnd());
+	});
+	pi.on("session_compact", async (event: any, ctx: any) => {
+		recordSession(ctx);
+		guard((t) =>
+			t.compaction({
+				provider: ctx?.model?.provider,
+				model: ctx?.model?.id,
+				usage: event?.compactionEntry?.usage,
+			}),
+		);
+	});
+	pi.on("session_shutdown", async (_event: any, ctx: any) => {
+		recordSession(ctx);
+		guard((t) => t.shutdown());
+		tracer = null;
+		// pi awaits this handler on exit and on SIGTERM/SIGHUP; the sink's timeout bounds it.
+		await sink?.flush();
 	});
 	if (dir) {
 		pi.on("agent_start", async () => guard((t) => t.agentStart()));
@@ -162,29 +186,13 @@ export default function (pi: ExtensionAPI) {
 			void sink?.flush();
 		});
 		pi.on("turn_start", async (event: any) => guard((t) => t.turnStart({ turnIndex: event?.turnIndex })));
-		pi.on("turn_end", async () => guard((t) => t.turnEnd()));
 		pi.on("before_provider_request", async () => guard((t) => t.providerRequest()));
 		pi.on("message_end", async (event: any) => {
 			if (event?.message?.role === "assistant") guard((t) => t.assistantEnd(event.message));
 		});
 		// Returns nothing: a value here would cancel or replace pi's compaction.
 		pi.on("session_before_compact", async () => guard((t) => t.compactionStart()));
-		pi.on("session_compact", async (event: any, ctx: any) =>
-			guard((t) =>
-				t.compaction({
-					provider: ctx?.model?.provider,
-					model: ctx?.model?.id,
-					usage: event?.compactionEntry?.usage,
-				}),
-			),
-		);
 		pi.on("tool_execution_start", async (event: any) => guard((t) => t.toolStart(event ?? {})));
 		pi.on("tool_execution_end", async (event: any) => guard((t) => t.toolEnd(event ?? {})));
-		pi.on("session_shutdown", async () => {
-			guard((t) => t.shutdown());
-			tracer = null;
-			// pi awaits this handler on exit and on SIGTERM/SIGHUP; the sink's timeout bounds it.
-			await sink?.flush();
-		});
 	}
 }

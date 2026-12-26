@@ -23,8 +23,10 @@ pi -e git:github.com/dimbrici/pi-meter
 
 ## Where the records go
 
-Each time the agent settles, one JSON line with the session's running totals is appended
-to `<name>.jsonl`. `<name>` is the session's name in pi (set it with `pi --name` or
+At the end of each turn, when the agent settles, after a compaction, and when the session
+shuts down, one JSON line with the session's running totals is appended to `<name>.jsonl`,
+but only when there is something new: a session stopped before it settles still has its
+latest record on disk. `<name>` is the session's name in pi (set it with `pi --name` or
 `/name`), or `session-<id>` for a session without one. It needs nothing but pi. The folder
 is the first that applies:
 
@@ -83,8 +85,8 @@ tools and compaction.
 ## Step spans (opt-in)
 
 The records above say what a session cost, not where its time went. To see that, turn on
-step spans. They are off by default: nothing extra is registered and no extra file is
-written, and the records above do not change.
+step spans. They are off by default: no span is recorded and no span file is written, and
+the records above do not change.
 
 Turn them on with either of:
 
