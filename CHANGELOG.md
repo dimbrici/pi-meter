@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/dimbrici/pi-meter/compare/v0.5.1...v0.5.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* keep cost records from worktrees and stopped sessions ([#18](https://github.com/dimbrici/pi-meter/issues/18)) ([dae9a83](https://github.com/dimbrici/pi-meter/commit/dae9a8337b5611ef4ec66cf0cde8e424283ba412))
+
 ## [0.5.1](https://github.com/dimbrici/pi-meter/compare/v0.5.0...v0.5.1) (2026-12-25)
 
 
