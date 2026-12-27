@@ -368,21 +368,47 @@ describe("meter entry: step spans", () => {
 		await handlers.message_end({ message: assistant }, ctx);
 		assert.equal(totalsFile().input_tokens, 10);
 		assert.equal(totalsFile().model_calls, 1);
+		entries.push({ type: "message", id: "m1", timestamp: new Date(2_000).toISOString(), message: assistant });
 		await handlers.message_end({ message: toolResult }, ctx);
 		assert.equal(totalsFile().cost_usd, 0.3);
 		assert.equal(totalsFile().input_tokens, 20);
 		assert.equal(totalsFile().output_tokens, 3);
 		assert.equal(totalsFile().cache_read_tokens, 2);
 		assert.equal(totalsFile().model_calls, 1);
+		entries.push({ type: "message", id: "m2", timestamp: new Date(3_000).toISOString(), message: toolResult });
 		await handlers.message_end({ message: plainResult }, ctx);
 		assert.equal(totalsFile().cost_usd, 0.3);
-		entries.push({ type: "message", id: "m1", timestamp: new Date(2_000).toISOString(), message: assistant });
-		entries.push({ type: "message", id: "m2", timestamp: new Date(3_000).toISOString(), message: toolResult });
 		entries.push({ type: "message", id: "m3", timestamp: new Date(4_000).toISOString(), message: plainResult });
 		await handlers.turn_end({}, ctx);
 		assert.equal(totalsFile().cost_usd, 0.3);
 		assert.equal(totalsFile().input_tokens, 20);
 		assert.equal(totalsFile().model_calls, 1);
+	});
+
+	test("a replaced message is counted once in the totals file and the record", async () => {
+		const dir = join(root, "spans");
+		process.env.PI_METER_SPANS_DIR = dir;
+		const handlers = load();
+		const entries = [];
+		const ctx = ctxOf(entries);
+		await handlers.session_start({}, ctx);
+		const totalsFile = () => {
+			const [totals] = readdirSync(dir).filter((name) => name.endsWith(".totals.json"));
+			return JSON.parse(readFileSync(join(dir, totals), "utf8"));
+		};
+		const original = call(2_000);
+		const replacement = { ...original.message };
+		await handlers.message_end({ message: replacement }, ctx);
+		assert.equal(totalsFile().cost_usd, 0.1);
+		assert.equal(totalsFile().input_tokens, 10);
+		assert.equal(recordsOf().at(-1).cost, 0.1);
+		assert.equal(recordsOf().at(-1).input, 10);
+		entries.push(original);
+		await handlers.turn_end({}, ctx);
+		assert.equal(totalsFile().cost_usd, 0.1);
+		assert.equal(totalsFile().input_tokens, 10);
+		assert.equal(recordsOf().at(-1).cost, 0.1);
+		assert.equal(recordsOf().at(-1).input, 10);
 	});
 
 	test("a resumed session counts only its new work", async () => {

@@ -75,8 +75,6 @@ export default function (pi: ExtensionAPI) {
 	let tracer: any = null;
 	let sink: any = null;
 	let own: any = null;
-	// Ending messages pi reported before storing them; kept until getEntries holds the same object.
-	let pending: any[] = [];
 
 	/** Run a tracer call; on any error stop spans for this session and carry on. */
 	const guard = (fn: (t: any) => void) => {
@@ -98,7 +96,6 @@ export default function (pi: ExtensionAPI) {
 			last = undefined;
 		}
 		own = null;
-		pending = [];
 		if (!dir) return;
 		try {
 			const session = ctx.sessionManager.getSessionId();
@@ -151,28 +148,29 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
+	/** Entries plus an ending message pi has not stored yet, unless the entries already hold it. */
+	const withEnding = (entries: any[], message?: any) =>
+		message !== undefined &&
+		message !== null &&
+		!entries.some((entry: any) => entry?.type === "message" && entry.message === message)
+			? [...entries, { type: "message", message }]
+			: entries;
+
 	/**
 	 * Bring the run totals up to date from the session's entries. pi emits message_end before
 	 * storing the message, so count that ending message too unless the entries already hold it.
 	 */
 	const updateTotals = (ctx: any, message?: any) => {
 		try {
-			if (message?.role === "assistant" || message?.role === "toolResult") {
-				if (!pending.some((seen) => seen === message)) pending.push(message);
-			}
 			const listed = ctx?.sessionManager?.getEntries?.() ?? [];
 			const entries = Array.isArray(listed) ? listed : [];
-			pending = pending.filter(
-				(seen) => !entries.some((entry: any) => entry?.type === "message" && entry.message === seen),
-			);
 			if (!own) return;
-			const ending = pending.map((seen) => ({ type: "message", message: seen }));
-			own.setMeter(meterOf(ending.length ? [...entries, ...ending] : entries));
+			own.setMeter(meterOf(withEnding(entries, message)));
 		} catch {}
 	};
 
 	/** Append the session's record when its totals changed; never disturb the session. */
-	const recordSession = (ctx: any) => {
+	const recordSession = (ctx: any, message?: any) => {
 		if (!ctx) return;
 		try {
 			const session = ctx.sessionManager.getSessionId();
@@ -180,12 +178,9 @@ export default function (pi: ExtensionAPI) {
 			const name = ctx.sessionManager.getSessionName() || `session-${session}`;
 			const listed = ctx.sessionManager.getEntries();
 			const entries = Array.isArray(listed) ? listed : [];
-			const ending = pending
-				.filter((seen) => !entries.some((entry: any) => entry?.type === "message" && entry.message === seen))
-				.map((seen) => ({ type: "message", message: seen }));
 			const record = recordMeter({
 				file: meterFile(ctx.cwd, name),
-				entries: ending.length ? [...entries, ...ending] : entries,
+				entries: withEnding(entries, message),
 				session,
 				agent: name,
 				cwd: ctx.cwd,
@@ -223,7 +218,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("message_end", async (event: any, ctx: any) => {
 		updateTotals(ctx, event?.message);
-		recordSession(ctx);
+		recordSession(ctx, event?.message);
 		if (event?.message?.role === "assistant") guard((t) => t.assistantEnd(event.message));
 	});
 	pi.on("session_shutdown", async (_event: any, ctx: any) => {
@@ -232,7 +227,6 @@ export default function (pi: ExtensionAPI) {
 		guard((t) => t.shutdown());
 		tracer = null;
 		own = null;
-		pending = [];
 		// pi awaits this handler on exit and on SIGTERM/SIGHUP; the sink's timeout bounds it.
 		await sink?.flush();
 	});

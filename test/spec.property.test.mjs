@@ -239,8 +239,10 @@ async function runSessionThroughEvents({ spansDir, sessionId, inherited = [], st
 	for (let i = 0; i < steps.length; i += 1) {
 		const entry = entryOf(steps[i], i, `${sessionId}-e${i}`);
 		if (entry.type === "message") {
-			// pi calls message_end before storing the message, then turn_end after.
-			await handlers.message_end({ message: entry.message }, ctx);
+			// pi calls message_end before storing the message, then turn_end after. A replaced
+			// message reaches the handler as a copy, and pi stores the original.
+			const message = steps[i].copy ? { ...entry.message } : entry.message;
+			await handlers.message_end({ message }, ctx);
 			entries.push(entry);
 			await handlers.turn_end({}, ctx);
 		} else {
@@ -256,11 +258,27 @@ async function runSessionThroughEvents({ spansDir, sessionId, inherited = [], st
 
 /** A fresh session, a resumed session, a forked session, and one session of another trace. */
 function r2Case(rand) {
-	const forced = (kind) => ({ ...positiveUsageStepGen(rand), kind, withUsage: true });
+	const forced = (kind, copy = false) => ({
+		...positiveUsageStepGen(rand),
+		kind,
+		withUsage: true,
+		...(copy ? { copy: true } : {}),
+	});
+	const copySome = (steps) =>
+		steps.map((step) =>
+			["assistant", "toolResult"].includes(step.kind) && step.copy === undefined
+				? { ...step, copy: rand() < 0.5 }
+				: step,
+		);
 	return {
-		own0: [forced("assistant"), ...elements(1, 2, stepGen)(rand)],
-		own1: [forced("compaction"), ...elements(1, 2, stepGen)(rand)],
-		own2: [forced("branch_summary"), forced("usage"), forced("toolResult"), ...elements(1, 2, stepGen)(rand)],
+		own0: [forced("assistant", true), ...copySome(elements(1, 2, stepGen)(rand))],
+		own1: [forced("compaction"), ...copySome(elements(1, 2, stepGen)(rand))],
+		own2: [
+			forced("branch_summary"),
+			forced("usage"),
+			forced("toolResult", true),
+			...copySome(elements(1, 2, stepGen)(rand)),
+		],
 		forkParent: rand() < 0.5 ? "s0" : "s1",
 		forkFraction: rand(),
 		noise: forced("assistant"),
