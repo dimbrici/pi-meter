@@ -55,7 +55,7 @@ import { createSink } from "../lib/export.mjs";
 import { SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
 import { meterFile, meterOf, recordMeter } from "../lib/meter.mjs";
 import { headersFrom, resourceFrom, tracesUrl } from "../lib/otlp.mjs";
-import { COMMANDCODE_PROVIDER, proxyEnabled, readProxyLog, startProxy } from "../lib/proxy.mjs";
+import { COMMANDCODE_PROVIDER, proxyEnabled, readProxyLog, restoreParentProxyBase, startProxy } from "../lib/proxy.mjs";
 import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
 import { sessionTotals } from "../lib/totals.mjs";
 import { createComplete } from "../lib/trial.mjs";
@@ -64,6 +64,7 @@ export default function (pi: ExtensionAPI) {
 	// The last record written, so that a turn with nothing new writes nothing.
 	let last: any;
 	const proxyOn = proxyEnabled(process.env);
+	if (!proxyOn) restoreParentProxyBase(process.env);
 	let proxy: any = null;
 	let proxyReady: Promise<void> | undefined;
 	let proxyLogFile = process.env.PI_METER_PROXY_LOG || meterFile(process.cwd(), "proxy");
