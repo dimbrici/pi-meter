@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3](https://github.com/dimbrici/pi-meter/compare/v0.5.2...v0.5.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* count every session's tokens in run totals ([#20](https://github.com/dimbrici/pi-meter/issues/20)) ([3c06243](https://github.com/dimbrici/pi-meter/commit/3c06243fed84754b6fc66467b355a19a6e34c907))
+
 ## [0.5.2](https://github.com/dimbrici/pi-meter/compare/v0.5.1...v0.5.2) (2026-12-26)
 
 
