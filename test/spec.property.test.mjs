@@ -18,8 +18,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import factory from "../extensions/meter.ts";
-import { meterFile, meterOf, recordMeter } from "../lib/meter.mjs";
-import { runTotals, sessionTotals } from "../lib/totals.mjs";
+import { meterFile, recordMeter } from "../lib/meter.mjs";
+import { runTotals } from "../lib/totals.mjs";
 import { forAll, forAllAsync, gen } from "./property.mjs";
 
 const ROOT = mkdtempSync(join(tmpdir(), "pi-meter-spec-property-"));
@@ -228,6 +228,45 @@ function onlyTotals(dir) {
 	return JSON.parse(readFileSync(join(dir, files[0]), "utf8"));
 }
 
+/** Run one session through the extension's own event handlers and return its entries. */
+async function runSessionThroughEvents({ spansDir, sessionId, inherited = [], steps, configPath }) {
+	cleanEnv({ spansDir });
+	if (configPath) process.env.PI_METER_CONFIG = configPath;
+	const { handlers } = loadHandlers();
+	const entries = [...inherited];
+	const ctx = ctxOf(entries, { sessionId, name: sessionId });
+	await handlers.session_start({}, ctx);
+	for (let i = 0; i < steps.length; i += 1) {
+		const entry = entryOf(steps[i], i, `${sessionId}-e${i}`);
+		if (entry.type === "message") {
+			// pi calls message_end before storing the message, then turn_end after.
+			await handlers.message_end({ message: entry.message }, ctx);
+			entries.push(entry);
+			await handlers.turn_end({}, ctx);
+		} else {
+			entries.push(entry);
+			if (entry.type === "compaction") await handlers.session_compact({ compactionEntry: entry }, ctx);
+			else if (entry.type === "branch_summary") await handlers.session_tree({}, ctx);
+			else await handlers.turn_end({}, ctx);
+		}
+	}
+	await handlers.session_shutdown({}, ctx);
+	return entries;
+}
+
+/** A fresh session, a resumed session, a forked session, and one session of another trace. */
+function r2Case(rand) {
+	const forced = (kind) => ({ ...positiveUsageStepGen(rand), kind, withUsage: true });
+	return {
+		own0: [forced("assistant"), ...elements(1, 2, stepGen)(rand)],
+		own1: [forced("compaction"), ...elements(1, 2, stepGen)(rand)],
+		own2: [forced("branch_summary"), forced("usage"), forced("toolResult"), ...elements(1, 2, stepGen)(rand)],
+		forkParent: rand() < 0.5 ? "s0" : "s1",
+		forkFraction: rand(),
+		noise: forced("assistant"),
+	};
+}
+
 const roundCost = (value) => Math.round(value * 1e6) / 1e6;
 
 test("R1 stored usage entries are counted exactly once in the session record", () => {
@@ -294,70 +333,63 @@ test("R1 stored usage entries are counted exactly once in the session record", (
 	}
 });
 
-test("R2 run totals equal the sum of every session's own work, split, resumed or forked", () => {
-	const ownGen = elements(1, 3, positiveUsageStepGen);
-	const caseGen = gen.record({
-		own0: ownGen,
-		own1: ownGen,
-		own2: ownGen,
-		own3: ownGen,
-		fork: gen.bool(),
-		noise: positiveUsageStepGen,
-	});
-	forAll(
-		caseGen,
-		(value) => {
-			const dir = caseDir("r2");
-			try {
-				const traceId = "a".repeat(32);
-				const otherTrace = "b".repeat(32);
-				const groups = [value.own0, value.own1, value.own2, value.own3].map((steps) =>
-					steps.map((step, index) => entryOf(step, index)),
-				);
-				const snapshots = [];
-				const expectedCosts = [];
-				let expectedInput = 0;
-				let expectedOutput = 0;
-				let expectedCacheRead = 0;
-				for (let i = 0; i < groups.length; i += 1) {
-					let inherited = [];
-					if (i === 1) inherited = snapshots[0];
-					else if (i === 2) inherited = value.fork ? snapshots[0] : snapshots[1];
-					const own = groups[i];
-					const expected = meterOf(own);
-					expectedCosts.push(expected.cost);
-					expectedInput += expected.input + expected.cacheRead + expected.cacheWrite;
-					expectedOutput += expected.output;
-					expectedCacheRead += expected.cacheRead;
-					const totals = sessionTotals({
-						dir,
-						id: `s${i}`,
-						traceId,
-						base: meterOf(inherited),
+test("R2 run totals equal the sum of every session's own work, split, resumed or forked", async () => {
+	const saved = saveEnv();
+	try {
+		await forAllAsync(
+			r2Case,
+			async (value) => {
+				const dir = caseDir("r2");
+				const spansDir = join(dir, "spans");
+				mkdirSync(spansDir, { recursive: true });
+				try {
+					const entries0 = await runSessionThroughEvents({ spansDir, sessionId: "s0", steps: value.own0 });
+					const traceparent = readFileSync(join(spansDir, "trace-context"), "utf8").trim();
+					const traceId = traceparent.split("-")[1];
+					assert.match(traceId, /^[0-9a-f]{32}$/);
+					const entries1 = await runSessionThroughEvents({
+						spansDir,
+						sessionId: "s1",
+						inherited: entries0,
+						steps: value.own1,
 					});
-					totals.setMeter(meterOf(inherited));
-					const seen = [];
-					for (const entry of own) {
-						seen.push(entry);
-						totals.setMeter(meterOf([...inherited, ...seen]));
-					}
-					snapshots.push([...inherited, ...own]);
+					const parent = value.forkParent === "s0" ? entries0 : entries1;
+					const prefixCount = 1 + Math.floor(value.forkFraction * (parent.length - 1));
+					const inherited2 = parent.slice(0, prefixCount);
+					const entries2 = await runSessionThroughEvents({
+						spansDir,
+						sessionId: "s2",
+						inherited: inherited2,
+						steps: value.own2,
+					});
+					const otherTrace = "b".repeat(32);
+					const configPath = join(dir, "other-meter.json");
+					writeFileSync(configPath, JSON.stringify({ TRACEPARENT: `00-${otherTrace}-${"c".repeat(16)}-01` }));
+					await runSessionThroughEvents({
+						spansDir,
+						sessionId: "noise",
+						steps: [value.noise],
+						configPath,
+					});
+					const own0 = expectedOf(entries0);
+					const own1 = expectedOf(entries1.slice(entries0.length));
+					const own2 = expectedOf(entries2.slice(inherited2.length));
+					const inputTokens = (meter) => meter.input + meter.cacheRead + meter.cacheWrite;
+					const totals = runTotals(spansDir, traceId);
+					assert.equal(totals["pi_meter.run.sessions"], 3);
+					assert.equal(totals["pi_meter.run.cost_usd"], roundCost(own0.cost + own1.cost + own2.cost));
+					assert.equal(totals["pi_meter.run.input_tokens"], inputTokens(own0) + inputTokens(own1) + inputTokens(own2));
+					assert.equal(totals["pi_meter.run.output_tokens"], own0.output + own1.output + own2.output);
+					assert.equal(totals["pi_meter.run.cache_read_tokens"], own0.cacheRead + own1.cacheRead + own2.cacheRead);
+				} finally {
+					rmSync(dir, { recursive: true, force: true });
 				}
-				const noiseEntry = entryOf(value.noise, 0);
-				const noise = sessionTotals({ dir, id: "noise", traceId: otherTrace });
-				noise.setMeter(meterOf([noiseEntry]));
-				const totals = runTotals(dir, traceId);
-				assert.equal(totals["pi_meter.run.sessions"], groups.length);
-				assert.equal(totals["pi_meter.run.cost_usd"], roundCost(expectedCosts.reduce((a, b) => a + b, 0)));
-				assert.equal(totals["pi_meter.run.input_tokens"], expectedInput);
-				assert.equal(totals["pi_meter.run.output_tokens"], expectedOutput);
-				assert.equal(totals["pi_meter.run.cache_read_tokens"], expectedCacheRead);
-			} finally {
-				rmSync(dir, { recursive: true, force: true });
-			}
-		},
-		{ runs: 80, seed: 2202 },
-	);
+			},
+			{ runs: 60, seed: 2202 },
+		);
+	} finally {
+		restoreEnv(saved);
+	}
 });
 
 test("R3 session records and totals files use the same counting and agree", async () => {

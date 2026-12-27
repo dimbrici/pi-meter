@@ -4,7 +4,7 @@ Each rule below is one sentence that a test can prove false. Property tests live
 
 ## R1: Every stored usage entry is counted once in the session record
 
-Every stored entry that carries usage — an assistant message, a tool result, a compaction, a branch summary or a usage entry — adds its cost and tokens to the session record exactly once, except that entries with no calls, tokens or cost write no record.
+Every stored entry that carries usage — an assistant message, a tool result, a compaction, a branch summary or a usage entry — adds its cost and tokens to the session record exactly once, except that entries with no calls, tokens or cost write no record, and model calls an extension makes without recording usage in the session are not counted.
 
 Kept in: `lib/meter.mjs`
 Test: `test/spec.property.test.mjs`
