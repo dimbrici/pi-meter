@@ -215,7 +215,7 @@ export default function (pi: ExtensionAPI) {
 			const name = ctx.sessionManager.getSessionName() || `session-${session}`;
 			const listed = ctx.sessionManager.getEntries();
 			const entries = Array.isArray(listed) ? listed : [];
-			const proxyCalls = proxyOn ? readProxyLog(proxyLogFile) : [];
+			const proxyCalls = proxyOn ? readProxyLog(proxyLogFile).filter((call) => call.sessionId === session) : [];
 			const record = recordMeter({
 				file: meterFile(ctx.cwd, name),
 				entries: withEnding(entries, message),
