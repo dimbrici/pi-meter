@@ -4,10 +4,11 @@ A [pi](https://pi.dev) extension that records what every session costs: calls, t
 dollars, context size and models. The model never sees it (no tool, no message, no prompt
 change), and it only records: it limits nothing.
 
-pi already saves the usage and cost of each call in its session file, and pi-meter measures
-nothing new. It adds them up and writes the totals to a small file per name, so you can
-compare sessions without reading session files. It also records sessions started with
-`--no-session`.
+pi already saves the usage and cost of each call in its session file, so by default pi-meter
+measures nothing new. It adds them up and writes the totals to a small file per name, so you
+can compare sessions without reading session files. It also records sessions started with
+`--no-session`. An opt-in local proxy can also count background Command Code calls that pi
+never stores (see [Background calls and the opt-in proxy](#background-calls-and-the-opt-in-proxy)).
 
 ## Install
 
@@ -81,6 +82,41 @@ cat ~/.pi/agent/meter/*.jsonl | jq -s 'group_by(.session) | map(last | {agent, s
 
 `cost` is the sum of what pi reports for each call, including model work done inside
 tools and compaction; it leaves out model calls an extension makes without recording usage and calls for which pi stores no usage, namely a request aborted mid-answer and a compaction or branch summary that fails.
+
+## Background calls and the opt-in proxy
+
+pi only stores model calls it makes itself, so a call an extension makes in the background
+does not appear in the session file and the totals above miss it. To see those calls, turn on
+the opt-in proxy with `PI_METER_PROXY=1`. It is off by default: no server starts and no
+environment variable changes unless `PI_METER_PROXY` is exactly `1`.
+
+Only the **Command Code provider** is supported in this version. The proxy changes only
+`COMMANDCODE_API_BASE`, pointing it at the local proxy, and keeps the real provider address in
+`PI_METER_PROXY_UPSTREAM` while the server runs. Other provider base variables are left
+alone and their calls are not metered.
+
+**Load order matters.** `pi-meter` must be listed before `pi-commandcode-provider` when pi loads
+extensions, because the Command Code provider reads `COMMANDCODE_API_BASE` when it is loaded.
+If the selected model does not point at the proxy at session start, pi-meter tells you once
+with that load order, and the session record claims no proxy coverage. A child process with
+`PI_METER_PROXY=1` starts its own proxy to the address in `PI_METER_PROXY_UPSTREAM`, and
+reloading the extension reuses that real upstream instead of proxying the proxy.
+
+The proxy passes requests and replies through unchanged and appends one compact line per
+finished call to `proxy.jsonl` in the meter folder (or `$PI_METER_PROXY_LOG`). The log holds no
+API keys, headers or message text; each line carries the session id, model, token counts, cost
+and whether usage was known. A reply with no usage is recorded with an unknown cost (`null`),
+never as zero.
+
+A session record keeps pi's own totals unchanged and adds a separate `proxy` field:
+`calls`, token counts, `cost`, `unknownCost` (calls with unknown cost), and a separate
+`notRecordedByPi` figure for proxy-seen calls whose four token counts match no stored usage
+entry of the same provider, matched one to one. The two figures are never added together.
+
+What cannot be seen: calls to providers other than Command Code, calls that do not go through
+`COMMANDCODE_API_BASE` or the local proxy (for example when the extension is loaded too late),
+and calls whose reply carries no usage (counted with unknown cost, not zero). The proxy observes
+only Command Code HTTP traffic on this path, not what happens inside a model call.
 
 ## Step spans (opt-in)
 
