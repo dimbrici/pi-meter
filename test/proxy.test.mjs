@@ -923,6 +923,87 @@ test("R18 session_shutdown closes the extension proxy and restores the environme
 	});
 });
 
+test("R18 session_shutdown logs a cut-off in-flight call and records it without waiting on the call", async () => {
+	await withEnv(async () => {
+		const dir = isolate("shutdown-cutoff");
+		process.env.PI_METER_DIR = dir;
+		const logFile = join(dir, "proxy.jsonl");
+		let hangSeen;
+		const hangArrived = new Promise((resolve) => {
+			hangSeen = resolve;
+		});
+		const upstream = await serve((req, res) => {
+			req.resume();
+			req.on("end", () => {
+				if (req.url.endsWith("/complete/messages")) {
+					res.setHeader("content-type", "application/json");
+					res.end(JSON.stringify({ usage: { prompt_tokens: 4, completion_tokens: 2 } }));
+				} else {
+					hangSeen();
+				}
+			});
+		});
+		let ext;
+		const ctx = ctxOf({
+			id: "session-cutoff",
+			name: "session-cutoff",
+			cwd: dir,
+			entries: [],
+			modelRegistry: {
+				find: (provider, id) => ({
+					provider,
+					id,
+					cost: { input: 1_000_000, output: 1_000_000, cacheRead: 0, cacheWrite: 0 },
+				}),
+			},
+		});
+		let hangClient;
+		try {
+			process.env.PI_METER_PROXY = "1";
+			process.env.PI_METER_PROXY_LOG = logFile;
+			process.env.COMMANDCODE_API_BASE = upstream.url;
+			ext = await loadExtension();
+			await ext.handlers.session_start({}, ctx);
+			const base = process.env.COMMANDCODE_API_BASE;
+			await request(`${base}/complete/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ model: "m" }),
+			});
+			await waitFor(() => readProxyLog(logFile).length === 1);
+			await ext.handlers.agent_settled({}, ctx);
+			const earlier = JSON.parse(readFileSync(join(dir, "session-cutoff.jsonl"), "utf8").trim().split("\n").at(-1));
+			assert.equal(earlier.proxy.calls, 1);
+			assert.equal(earlier.proxy.unknownCost, 0);
+
+			hangClient = http.request(
+				`${base}/hang/messages`,
+				{ method: "POST", headers: { "content-type": "application/json" }, agent: false },
+				() => {},
+			);
+			hangClient.on("error", () => {});
+			hangClient.end(JSON.stringify({ model: "m" }));
+			await hangArrived;
+
+			const started = Date.now();
+			await ext.handlers.session_shutdown({}, ctx);
+			assert.ok(Date.now() - started < 1000, "shutdown must not wait for the in-flight call");
+			const lines = readProxyLog(logFile);
+			assert.equal(lines.length, 2);
+			assert.equal(lines[1].sessionId, "session-cutoff");
+			assert.equal(lines[1].usageKnown, false);
+			assert.equal(lines[1].cost, null);
+			const finalRecord = JSON.parse(readFileSync(join(dir, "session-cutoff.jsonl"), "utf8").trim().split("\n").at(-1));
+			assert.equal(finalRecord.proxy.calls, 2);
+			assert.equal(finalRecord.proxy.unknownCost, 1);
+		} finally {
+			hangClient?.destroy();
+			if (ext) await ext.handlers.session_shutdown({}, ctx);
+			await upstream.close();
+		}
+	});
+});
+
 test("R19 only the Command Code provider base is changed and metered", async () => {
 	await withEnv(async () => {
 		const dir = isolate("r19");
