@@ -80,7 +80,7 @@ cat ~/.pi/agent/meter/*.jsonl | jq -s 'group_by(.session) | map(last | {agent, s
 ```
 
 `cost` is the sum of what pi reports for each call, including model work done inside
-tools and compaction.
+tools and compaction; it leaves out model calls an extension makes without recording usage and calls for which pi stores no usage, namely a request aborted mid-answer and a compaction or branch summary that fails.
 
 ## Step spans (opt-in)
 
