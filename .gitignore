@@ -1,5 +1,4 @@
 node_modules/
-.planning/*
-!.planning/spec/
+.planning/
 *.log
 .DS_Store

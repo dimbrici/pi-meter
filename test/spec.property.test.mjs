@@ -1,4 +1,4 @@
-// Property tests for rules R1 to R6 in .planning/spec/SPEC.md.
+// Property tests for rules R1 to R6 in docs/SPEC.md.
 // Every test title starts with its rule id so the spec can point at it.
 
 import assert from "node:assert/strict";
