@@ -23,10 +23,10 @@ pi -e git:github.com/dimbrici/pi-meter
 
 ## Where the records go
 
-At the end of each turn, when the agent settles, after a compaction, and when the session
-shuts down, one JSON line with the session's running totals is appended to `<name>.jsonl`,
-but only when there is something new: a session stopped before it settles still has its
-latest record on disk. `<name>` is the session's name in pi (set it with `pi --name` or
+At the end of each turn, when the agent settles, after a compaction, when the session tree
+changes, and when the session shuts down, one JSON line with the session's running totals is
+appended to `<name>.jsonl`, but only when there is something new: a session stopped before it
+settles still has its latest record on disk. `<name>` is the session's name in pi (set it with `pi --name` or
 `/name`), or `session-<id>` for a session without one. It needs nothing but pi. The folder
 is the first that applies:
 
@@ -166,13 +166,16 @@ service name:
   separated by commas, with `%2C` for a comma inside a value.
 - **What the whole run used so far**, over every session in the trace:
 
-  | attribute                  | meaning                                                             |
-  | -------------------------- | ------------------------------------------------------------------- |
-  | `pi_meter.run.sessions`    | sessions in the run                                                 |
-  | `pi_meter.run.cost_usd`    | dollars, all sessions                                               |
-  | `pi_meter.run.model_calls` | finished model calls                                                |
-  | `pi_meter.run.tool_errors` | tool calls that failed                                              |
-  | `pi_meter.run.waiting_s`   | seconds in `bash` calls longer than 15 s: sleeps, polls, long tests |
+  | attribute                        | meaning                                                             |
+  | -------------------------------- | ------------------------------------------------------------------- |
+  | `pi_meter.run.sessions`          | sessions in the run                                                 |
+  | `pi_meter.run.cost_usd`          | dollars, all sessions                                               |
+  | `pi_meter.run.input_tokens`      | prompt tokens, including cache reads and writes                     |
+  | `pi_meter.run.output_tokens`     | completion tokens                                                   |
+  | `pi_meter.run.cache_read_tokens` | prompt tokens read from cache                                       |
+  | `pi_meter.run.model_calls`       | finished model calls                                                |
+  | `pi_meter.run.tool_errors`       | tool calls that failed                                              |
+  | `pi_meter.run.waiting_s`         | seconds in `bash` calls longer than 15 s: sleeps, polls, long tests |
 
 ```bash
 export OTEL_RESOURCE_ATTRIBUTES="arm=harness,task=add-json-flag"
@@ -181,9 +184,13 @@ export OTEL_RESOURCE_ATTRIBUTES="arm=harness,task=add-json-flag"
 MLflow (3.18) shows each of these as a column in its trace list. Later requests replace earlier
 values, so a running trace is up to date and the last session to close leaves the final totals.
 
-Each session keeps its own totals in `<folder>/*.totals.json`, rewritten after every model and
-tool call, and adds up all of them when it sends. A session that is killed still counts, up to
-its last finished call. Span files saved without an endpoint hold the labels but not the totals:
+Each session keeps its own totals in `<folder>/*.totals.json`, rewritten after every message,
+turn, compaction, session-tree change, settle and shutdown, and adds up all of them when it
+sends. Cost and tokens come from the session's entries, less what the session already had when
+it started, so a resumed or forked session never counts old work twice; model calls, tool errors
+and waiting seconds come from its finished spans. Only when every session of the trace has token
+fields do the token attributes appear. A session that is killed still counts, up to its last
+finished call. Span files saved without an endpoint hold the labels but not the totals:
 `pi-meter flush` adds those when it sends them.
 
 ### Joining a trace

@@ -123,7 +123,8 @@ describe("flushDir and run totals", () => {
 	test("adds the totals of each run to its own spans, read when they are sent", async () => {
 		const dir = temp();
 		const totals = sessionTotals({ dir, id: "s1", traceId });
-		totals.add({ name: "chat m", attributes: attributes({ "pi_meter.step": "llm", "pi_meter.cost_usd": 0.5 }) });
+		totals.setMeter({ cost: 0.5, input: 10, output: 2, cacheRead: 3, cacheWrite: 1 });
+		totals.add({ name: "chat m", attributes: attributes({ "pi_meter.step": "llm" }) });
 		write(dir, "1-a.otlp.jsonl", [saved(traceId), saved("b".repeat(32))]);
 		const { fetch, calls } = fakeFetch();
 		await flushDir({ dir, url: "http://x", fetch });
@@ -131,6 +132,9 @@ describe("flushDir and run totals", () => {
 			resourceOf(JSON.stringify({ resourceSpans: [group] })),
 		);
 		assert.deepEqual(own["pi_meter.run.cost_usd"], { doubleValue: 0.5 });
+		assert.deepEqual(own["pi_meter.run.input_tokens"], { intValue: "14" });
+		assert.deepEqual(own["pi_meter.run.output_tokens"], { intValue: "2" });
+		assert.deepEqual(own["pi_meter.run.cache_read_tokens"], { intValue: "3" });
 		assert.deepEqual(own.arm, { stringValue: "harness" });
 		assert.equal("pi_meter.run.cost_usd" in other, false, "another run's spans get no totals");
 	});

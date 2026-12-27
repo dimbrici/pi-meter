@@ -1,12 +1,13 @@
 /**
  * Record what each pi session costs.
  *
- * When a turn ends, the agent settles, a compaction ends, or the session shuts down it
- * appends the session's running totals (calls, tokens, dollars, context size, models) to
- * a JSON-lines file, <agent name>.jsonl, when there is something new: see meterFile in
- * ../lib/meter.mjs for where. A session in a linked git worktree records into the matching
- * folder in the main checkout, so its record stays when the worktree is removed. The name
- * is pi's session name (`pi --name`, `/name`), or session-<id> for a session without one.
+ * When a turn ends, the agent settles, a compaction ends, the session tree changes, or the
+ * session shuts down it appends the session's running totals (calls, tokens, dollars, context
+ * size, models) to a JSON-lines file, <agent name>.jsonl, when there is something new: see
+ * meterFile in ../lib/meter.mjs for where. A session in a linked git worktree records into
+ * the matching folder in the main checkout, so its record stays when the worktree is removed.
+ * The name is pi's session name (`pi --name`, `/name`), or session-<id> for a session without
+ * one.
  *
  * Opt-in step spans (see ../lib/spans.mjs): with PI_METER_SPANS_DIR set, or a meter-spans
  * folder in the pi agent dir, it also records one OpenTelemetry span per finished step
@@ -29,7 +30,9 @@
  * end up in one trace.
  *
  * Every request also carries the labels in OTEL_RESOURCE_ATTRIBUTES and what the whole run
- * used so far, over all its sessions (../lib/totals.mjs).
+ * used so far, over all its sessions (../lib/totals.mjs): cost and tokens from the session
+ * entries, less what each session started with, and model calls, tool errors and waiting
+ * seconds from the finished spans.
  *
  * A runner can also write a pi-meter.json settings file (../lib/config.mjs) for sessions that
  * do not inherit its environment, such as workers in terminal panes or inside a container.
@@ -71,6 +74,9 @@ export default function (pi: ExtensionAPI) {
 	if (dir) process.env.PI_METER_SPANS_DIR = dir;
 	let tracer: any = null;
 	let sink: any = null;
+	let own: any = null;
+	// Ending messages pi reported before storing them; kept until getEntries holds the same object.
+	let pending: any[] = [];
 
 	/** Run a tracer call; on any error stop spans for this session and carry on. */
 	const guard = (fn: (t: any) => void) => {
@@ -83,12 +89,16 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event: any, ctx: any) => {
+		let base = meterOf([]);
 		try {
 			// A resumed session starts with what it already has; only new work records a line.
-			last = meterOf(ctx?.sessionManager?.getEntries?.() ?? []);
+			base = meterOf(ctx?.sessionManager?.getEntries?.() ?? []);
+			last = base;
 		} catch {
 			last = undefined;
 		}
+		own = null;
+		pending = [];
 		if (!dir) return;
 		try {
 			const session = ctx.sessionManager.getSessionId();
@@ -108,10 +118,11 @@ export default function (pi: ExtensionAPI) {
 				createExclusive: createComplete,
 				readFile: (p: string) => readFileSync(p, "utf8"),
 			});
-			const own = sessionTotals({
+			own = sessionTotals({
 				dir,
 				id: `${process.pid}-${session}-${trial.sessionSpanId}`,
 				traceId: trial.traceId,
+				base,
 			});
 			sink = createSink({
 				file,
@@ -140,6 +151,26 @@ export default function (pi: ExtensionAPI) {
 		}
 	});
 
+	/**
+	 * Bring the run totals up to date from the session's entries. pi emits message_end before
+	 * storing the message, so count that ending message too unless the entries already hold it.
+	 */
+	const updateTotals = (ctx: any, message?: any) => {
+		if (!own) return;
+		try {
+			if (message?.role === "assistant" || message?.role === "toolResult") {
+				if (!pending.some((seen) => seen === message)) pending.push(message);
+			}
+			const listed = ctx?.sessionManager?.getEntries?.() ?? [];
+			const entries = Array.isArray(listed) ? listed : [];
+			pending = pending.filter(
+				(seen) => !entries.some((entry: any) => entry?.type === "message" && entry.message === seen),
+			);
+			const ending = pending.map((seen) => ({ type: "message", message: seen }));
+			own.setMeter(meterOf(ending.length ? [...entries, ...ending] : entries));
+		} catch {}
+	};
+
 	/** Append the session's record when its totals changed; never disturb the session. */
 	const recordSession = (ctx: any) => {
 		if (!ctx) return;
@@ -161,12 +192,21 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
-	pi.on("agent_settled", async (_event: any, ctx: any) => recordSession(ctx));
+	pi.on("agent_settled", async (_event: any, ctx: any) => {
+		updateTotals(ctx);
+		recordSession(ctx);
+	});
+	pi.on("session_tree", async (_event: any, ctx: any) => {
+		updateTotals(ctx);
+		recordSession(ctx);
+	});
 	pi.on("turn_end", async (_event: any, ctx: any) => {
+		updateTotals(ctx);
 		recordSession(ctx);
 		guard((t) => t.turnEnd());
 	});
 	pi.on("session_compact", async (event: any, ctx: any) => {
+		updateTotals(ctx);
 		recordSession(ctx);
 		guard((t) =>
 			t.compaction({
@@ -177,9 +217,12 @@ export default function (pi: ExtensionAPI) {
 		);
 	});
 	pi.on("session_shutdown", async (_event: any, ctx: any) => {
+		updateTotals(ctx);
 		recordSession(ctx);
 		guard((t) => t.shutdown());
 		tracer = null;
+		own = null;
+		pending = [];
 		// pi awaits this handler on exit and on SIGTERM/SIGHUP; the sink's timeout bounds it.
 		await sink?.flush();
 	});
@@ -192,7 +235,8 @@ export default function (pi: ExtensionAPI) {
 		});
 		pi.on("turn_start", async (event: any) => guard((t) => t.turnStart({ turnIndex: event?.turnIndex })));
 		pi.on("before_provider_request", async () => guard((t) => t.providerRequest()));
-		pi.on("message_end", async (event: any) => {
+		pi.on("message_end", async (event: any, ctx: any) => {
+			updateTotals(ctx, event?.message);
 			if (event?.message?.role === "assistant") guard((t) => t.assistantEnd(event.message));
 		});
 		// Returns nothing: a value here would cancel or replace pi's compaction.

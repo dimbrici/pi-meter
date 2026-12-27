@@ -127,6 +127,13 @@ describe("meter entry", () => {
 		assert.equal(recordsOf()[0].calls, 1);
 	});
 
+	test("session_tree writes the session's record", async () => {
+		const handlers = load();
+		await handlers.session_tree({}, ctxOf([call(1_000)]));
+		assert.equal(recordsOf().length, 1);
+		assert.equal(recordsOf()[0].calls, 1);
+	});
+
 	test("session_shutdown writes the session's record when the session did not settle", async () => {
 		const handlers = load();
 		await handlers.session_shutdown({}, ctxOf([call(1_000)]));
@@ -242,6 +249,7 @@ describe("meter entry: step spans", () => {
 			"session_compact",
 			"session_shutdown",
 			"session_start",
+			"session_tree",
 			"turn_end",
 		]);
 		assert.equal(process.env.PI_METER_SPANS_DIR, undefined);
@@ -264,6 +272,7 @@ describe("meter entry: step spans", () => {
 			"tool_execution_end",
 			"session_before_compact",
 			"session_compact",
+			"session_tree",
 			"agent_settled",
 		]) {
 			assert.equal(typeof handlers[event], "function", event);
@@ -296,15 +305,27 @@ describe("meter entry: step spans", () => {
 		const dir = join(root, "spans");
 		process.env.PI_METER_SPANS_DIR = dir;
 		const handlers = load();
-		const ctx = { ...ctxOf([call(1_000)]), model: { provider: "p1", id: "m1" } };
+		const entries = [call(1_000)];
+		const ctx = { ...ctxOf(entries), model: { provider: "p1", id: "m1" } };
 		const usage = { input: 40, output: 8, cost: { total: 0.5 } };
 		await handlers.session_start({}, ctx);
-		await handlers.message_end({ message: { role: "assistant", model: "m1", usage: { cost: { total: 0.25 } } } });
+		const message = { role: "assistant", model: "m1", usage: { cost: { total: 0.25 } } };
+		await handlers.message_end({ message }, ctx);
+		const totalsFile = () => {
+			const [totals] = readdirSync(dir).filter((name) => name.endsWith(".totals.json"));
+			return JSON.parse(readFileSync(join(dir, totals), "utf8"));
+		};
+		assert.equal(totalsFile().cost_usd, 0.25, "the ending message counts before it is stored");
+		entries.push({ type: "message", id: "m2", timestamp: new Date(2_000).toISOString(), message });
+		await handlers.turn_end({}, ctx);
+		assert.equal(totalsFile().cost_usd, 0.25, "the stored message is not counted twice");
 		const before = await handlers.session_before_compact({}, ctx);
 		assert.equal(before, undefined, "returning a value here would change the compaction");
 		await new Promise((done) => setTimeout(done, 20));
-		await handlers.session_compact({ compactionEntry: { type: "compaction", usage } }, ctx);
-		await handlers.session_shutdown({});
+		const compactionEntry = { type: "compaction", id: "c1", timestamp: new Date(3_000).toISOString(), usage };
+		entries.push(compactionEntry);
+		await handlers.session_compact({ compactionEntry }, ctx);
+		await handlers.session_shutdown({}, ctx);
 		const calls = spansIn(dir).filter((span) => attrOf(span, "pi_meter.step") === "llm");
 		assert.deepEqual(
 			calls.map((span) => [span.name, attrOf(span, "pi_meter.cost_usd")]),
@@ -313,14 +334,96 @@ describe("meter entry: step spans", () => {
 				["chat m1", 0.5],
 			],
 		);
-		const [totals] = readdirSync(dir).filter((name) => name.endsWith(".totals.json"));
-		const used = JSON.parse(readFileSync(join(dir, totals), "utf8"));
+		const used = totalsFile();
 		assert.equal(used.cost_usd, 0.75);
+		assert.equal(used.input_tokens, 40);
+		assert.equal(used.output_tokens, 8);
+		assert.equal(used.cache_read_tokens, 0);
 		assert.equal(used.model_calls, 2);
 		assert.ok(
 			BigInt(calls[1].endTimeUnixNano) - BigInt(calls[1].startTimeUnixNano) >= 10_000_000n,
 			"it has a duration",
 		);
+	});
+
+	test("message_end counts an ending assistant or toolResult message once", async () => {
+		const dir = join(root, "spans");
+		process.env.PI_METER_SPANS_DIR = dir;
+		const handlers = load();
+		const entries = [];
+		const ctx = ctxOf(entries);
+		await handlers.session_start({}, ctx);
+		const totalsFile = () => {
+			const [totals] = readdirSync(dir).filter((name) => name.endsWith(".totals.json"));
+			return JSON.parse(readFileSync(join(dir, totals), "utf8"));
+		};
+		const assistant = call(2_000).message;
+		const toolResult = {
+			role: "toolResult",
+			timestamp: 3_000,
+			usage: { input: 5, output: 1, cacheRead: 2, cacheWrite: 3, cost: { total: 0.2 } },
+		};
+		const plainResult = { role: "toolResult", timestamp: 4_000 };
+		await handlers.message_end({ message: assistant }, ctx);
+		assert.equal(totalsFile().input_tokens, 10);
+		assert.equal(totalsFile().model_calls, 1);
+		await handlers.message_end({ message: toolResult }, ctx);
+		assert.equal(totalsFile().cost_usd, 0.3);
+		assert.equal(totalsFile().input_tokens, 20);
+		assert.equal(totalsFile().output_tokens, 3);
+		assert.equal(totalsFile().cache_read_tokens, 2);
+		assert.equal(totalsFile().model_calls, 1);
+		await handlers.message_end({ message: plainResult }, ctx);
+		assert.equal(totalsFile().cost_usd, 0.3);
+		entries.push({ type: "message", id: "m1", timestamp: new Date(2_000).toISOString(), message: assistant });
+		entries.push({ type: "message", id: "m2", timestamp: new Date(3_000).toISOString(), message: toolResult });
+		entries.push({ type: "message", id: "m3", timestamp: new Date(4_000).toISOString(), message: plainResult });
+		await handlers.turn_end({}, ctx);
+		assert.equal(totalsFile().cost_usd, 0.3);
+		assert.equal(totalsFile().input_tokens, 20);
+		assert.equal(totalsFile().model_calls, 1);
+	});
+
+	test("a resumed session counts only its new work", async () => {
+		const dir = join(root, "spans");
+		process.env.PI_METER_SPANS_DIR = dir;
+		const handlers = load();
+		const entries = [call(1_000)];
+		const ctx = ctxOf(entries);
+		await handlers.session_start({}, ctx);
+		const next = call(2_000);
+		await handlers.message_end({ message: next.message }, ctx);
+		entries.push(next);
+		await handlers.turn_end({}, ctx);
+		const [totals] = readdirSync(dir).filter((name) => name.endsWith(".totals.json"));
+		const used = JSON.parse(readFileSync(join(dir, totals), "utf8"));
+		assert.equal(used.cost_usd, 0.1);
+		assert.equal(used.input_tokens, 10);
+		assert.equal(used.output_tokens, 2);
+		assert.equal(used.cache_read_tokens, 0);
+	});
+
+	test("session_tree updates the totals and writes the record", async () => {
+		const dir = join(root, "spans");
+		process.env.PI_METER_SPANS_DIR = dir;
+		const handlers = load();
+		const entries = [call(1_000)];
+		const ctx = ctxOf(entries);
+		await handlers.session_start({}, ctx);
+		entries.push({
+			type: "branch_summary",
+			id: "b1",
+			timestamp: new Date(2_000).toISOString(),
+			usage: { input: 7, output: 3, cacheRead: 2, cacheWrite: 1, totalTokens: 13, cost: { total: 0.4 } },
+		});
+		await handlers.session_tree({}, ctx);
+		assert.equal(recordsOf().length, 1);
+		const [totals] = readdirSync(dir).filter((name) => name.endsWith(".totals.json"));
+		const used = JSON.parse(readFileSync(join(dir, totals), "utf8"));
+		assert.equal(used.cost_usd, 0.4);
+		assert.equal(used.input_tokens, 10);
+		assert.equal(used.output_tokens, 3);
+		assert.equal(used.cache_read_tokens, 2);
 	});
 
 	test("the session span carries pi's session name when it has one", async () => {
@@ -471,6 +574,9 @@ describe("meter entry: step spans", () => {
 				arm: "harness",
 				"pi_meter.run.sessions": "2",
 				"pi_meter.run.cost_usd": 0.2,
+				"pi_meter.run.input_tokens": "20",
+				"pi_meter.run.output_tokens": "4",
+				"pi_meter.run.cache_read_tokens": "0",
 				"pi_meter.run.model_calls": "2",
 				"pi_meter.run.tool_errors": "1",
 				"pi_meter.run.waiting_s": "0",
