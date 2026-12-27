@@ -57,6 +57,20 @@ export function forAll(generator, property, { runs, seed } = {}) {
 	}
 }
 
+/** The same, for a property that awaits handlers or timers. */
+export async function forAllAsync(generator, property, { runs, seed } = {}) {
+	const { total, base } = plan({ runs, seed });
+	for (let run = 0; run < total; run += 1) {
+		const caseSeed = base + run;
+		const value = generator(prng(caseSeed));
+		try {
+			await property(value);
+		} catch (error) {
+			failure(run, caseSeed, value, error);
+		}
+	}
+}
+
 function plan({ runs, seed }) {
 	const total = Number(process.env.PROPERTY_RUNS) || runs || 200;
 	const base = Number(process.env.PROPERTY_SEED) || seed || Math.floor(Math.random() * 2 ** 31);
