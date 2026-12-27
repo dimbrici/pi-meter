@@ -34,6 +34,8 @@ function isolate(label = "env") {
 		"PI_METER_SPANS_DIR",
 		"PI_METER_PROXY",
 		"PI_METER_PROXY_UPSTREAM",
+		"PI_METER_PROXY_BASE",
+		"PI_METER_PROXY_ORIGINAL_BASE",
 		"PI_METER_PROXY_LOG",
 		"COMMANDCODE_API_BASE",
 	]) {
@@ -155,7 +157,7 @@ async function waitFor(check, timeout = 2000) {
 	throw new Error("condition did not become true");
 }
 
-test("R6 with the proxy on only COMMANDCODE_API_BASE and PI_METER_PROXY_UPSTREAM change while it runs", async () => {
+test("R6 with the proxy on only the proxy variables change while it runs", async () => {
 	await withEnv(async () => {
 		const dir = isolate("r6");
 		process.env.PI_METER_DIR = dir;
@@ -175,7 +177,14 @@ test("R6 with the proxy on only COMMANDCODE_API_BASE and PI_METER_PROXY_UPSTREAM
 			assert.notEqual(proxyBase, before.COMMANDCODE_API_BASE);
 			assert.equal(new URL(proxyBase).hostname, "127.0.0.1");
 			assert.equal(process.env.PI_METER_PROXY_UPSTREAM, before.COMMANDCODE_API_BASE);
-			assert.deepEqual(changedEnv(before), ["COMMANDCODE_API_BASE", "PI_METER_PROXY_UPSTREAM"]);
+			assert.equal(process.env.PI_METER_PROXY_BASE, proxyBase);
+			assert.equal(process.env.PI_METER_PROXY_ORIGINAL_BASE, before.COMMANDCODE_API_BASE);
+			assert.deepEqual(changedEnv(before), [
+				"COMMANDCODE_API_BASE",
+				"PI_METER_PROXY_BASE",
+				"PI_METER_PROXY_ORIGINAL_BASE",
+				"PI_METER_PROXY_UPSTREAM",
+			]);
 
 			const response = await request(`${proxyBase}/hello`);
 			assert.equal(response.body.toString(), "upstream-ok");
@@ -184,6 +193,8 @@ test("R6 with the proxy on only COMMANDCODE_API_BASE and PI_METER_PROXY_UPSTREAM
 			await ext.handlers.session_shutdown({}, ctxOf({ cwd: dir }));
 			assert.equal(process.env.COMMANDCODE_API_BASE, before.COMMANDCODE_API_BASE);
 			assert.equal(process.env.PI_METER_PROXY_UPSTREAM, undefined);
+			assert.equal(process.env.PI_METER_PROXY_BASE, undefined);
+			assert.equal(process.env.PI_METER_PROXY_ORIGINAL_BASE, undefined);
 		} finally {
 			await upstream.close();
 		}
@@ -497,6 +508,98 @@ test("R12 a child process gets its own proxy and a reload never proxies the prox
 			if (ext2) await ext2.handlers.session_shutdown({}, undefined);
 			if (ext1) await ext1.handlers.session_shutdown({}, undefined);
 			await real2.close();
+		}
+	});
+});
+
+test("R12 parent records its proxy address and real original, including was unset, and restores on close", async () => {
+	await withEnv(async () => {
+		for (const real of [undefined, "http://127.0.0.1:18123/provider/v1"]) {
+			const dir = isolate(`r12-record-${real ? "set" : "unset"}`);
+			process.env.PI_METER_DIR = dir;
+			process.env.PI_METER_PROXY = "1";
+			if (real !== undefined) process.env.COMMANDCODE_API_BASE = real;
+			const ext = await loadExtension();
+			const proxyBase = process.env.COMMANDCODE_API_BASE;
+			assert.notEqual(proxyBase, real);
+			assert.equal(process.env.PI_METER_PROXY_BASE, proxyBase);
+			assert.equal(process.env.PI_METER_PROXY_ORIGINAL_BASE, real ?? "");
+			await ext.handlers.session_shutdown({}, ctxOf({ cwd: dir }));
+			assert.equal(process.env.PI_METER_PROXY_BASE, undefined);
+			assert.equal(process.env.PI_METER_PROXY_ORIGINAL_BASE, undefined);
+			assert.equal("COMMANDCODE_API_BASE" in process.env, real !== undefined);
+			assert.equal(process.env.COMMANDCODE_API_BASE, real);
+		}
+	});
+});
+
+test("R12 proxy off restores a recorded parent proxy address at load time and never touches a user address", async () => {
+	await withEnv(async () => {
+		const parentBase = "http://127.0.0.1:19101/provider/v1";
+		const real = "https://real.example/provider/v1";
+
+		const loadSync = (env) => {
+			for (const key of Object.keys(process.env)) {
+				if (!(key in env)) delete process.env[key];
+			}
+			for (const [key, value] of Object.entries(env)) process.env[key] = value;
+			const handlers = {};
+			const ready = factory({
+				on(name, handler) {
+					handlers[name] = handler;
+				},
+			});
+			return { ready, handlers };
+		};
+
+		const childEnv = {
+			...process.env,
+			PI_METER_PROXY: "0",
+			PI_METER_PROXY_BASE: parentBase,
+			PI_METER_PROXY_ORIGINAL_BASE: real,
+			PI_METER_PROXY_UPSTREAM: real,
+			COMMANDCODE_API_BASE: parentBase,
+		};
+		const beforeChild = { ...childEnv };
+		const child = loadSync(childEnv);
+		assert.equal(process.env.COMMANDCODE_API_BASE, real, "restored before the factory returns");
+		assert.deepEqual(changedEnv(beforeChild), ["COMMANDCODE_API_BASE"]);
+		await child.ready;
+
+		const unsetChildEnv = {
+			...process.env,
+			PI_METER_PROXY: "0",
+			PI_METER_PROXY_BASE: parentBase,
+			PI_METER_PROXY_ORIGINAL_BASE: "",
+			PI_METER_PROXY_UPSTREAM: real,
+			COMMANDCODE_API_BASE: parentBase,
+		};
+		const beforeUnsetChild = { ...unsetChildEnv };
+		const unsetChild = loadSync(unsetChildEnv);
+		assert.equal("COMMANDCODE_API_BASE" in process.env, false, "deleted before the factory returns");
+		assert.deepEqual(changedEnv(beforeUnsetChild), ["COMMANDCODE_API_BASE"]);
+		await unsetChild.ready;
+
+		const userLoopback = "http://127.0.0.1:19999/provider/v1";
+		for (const extra of [
+			{},
+			{
+				PI_METER_PROXY_BASE: parentBase,
+				PI_METER_PROXY_ORIGINAL_BASE: real,
+				PI_METER_PROXY_UPSTREAM: real,
+			},
+		]) {
+			const userEnv = {
+				...process.env,
+				PI_METER_PROXY: "0",
+				COMMANDCODE_API_BASE: userLoopback,
+				...extra,
+			};
+			const beforeUser = { ...userEnv };
+			const user = loadSync(userEnv);
+			assert.equal(process.env.COMMANDCODE_API_BASE, userLoopback);
+			assert.deepEqual(changedEnv(beforeUser), []);
+			await user.ready;
 		}
 	});
 });
@@ -1023,7 +1126,12 @@ test("R19 only the Command Code provider base is changed and metered", async () 
 			process.env.ANTHROPIC_BASE_URL = other.url;
 			const before = { ...process.env };
 			const ext = await loadExtension();
-			assert.deepEqual(changedEnv(before), ["COMMANDCODE_API_BASE", "PI_METER_PROXY_UPSTREAM"]);
+			assert.deepEqual(changedEnv(before), [
+				"COMMANDCODE_API_BASE",
+				"PI_METER_PROXY_BASE",
+				"PI_METER_PROXY_ORIGINAL_BASE",
+				"PI_METER_PROXY_UPSTREAM",
+			]);
 			assert.equal(process.env.OPENAI_API_BASE, other.url);
 			assert.equal(process.env.ANTHROPIC_BASE_URL, other.url);
 

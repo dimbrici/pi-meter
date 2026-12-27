@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import factory from "../extensions/meter.ts";
 import { meterOf, recordMeter } from "../lib/meter.mjs";
-import { readProxyLog, startProxy } from "../lib/proxy.mjs";
+import { DEFAULT_COMMANDCODE_API_BASE, readProxyLog, startProxy } from "../lib/proxy.mjs";
 import { forAllAsync, gen } from "./property.mjs";
 
 const ROOT = mkdtempSync(join(tmpdir(), "pi-meter-proxy-property-"));
@@ -72,6 +73,37 @@ async function waitFor(check, timeout = 2000) {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
 	throw new Error("condition did not become true");
+}
+
+async function withEnv(fn) {
+	const saved = { ...process.env };
+	try {
+		return await fn();
+	} finally {
+		for (const key of Object.keys(process.env)) {
+			if (!(key in saved)) delete process.env[key];
+		}
+		for (const [key, value] of Object.entries(saved)) process.env[key] = value;
+	}
+}
+
+function applyEnv(env) {
+	for (const key of Object.keys(process.env)) {
+		if (!(key in env)) delete process.env[key];
+	}
+	for (const [key, value] of Object.entries(env)) process.env[key] = value;
+}
+
+function changedEnv(before) {
+	const keys = new Set([...Object.keys(before), ...Object.keys(process.env)]);
+	return [...keys].filter((key) => before[key] !== process.env[key]).sort();
+}
+
+function ctxOf(cwd) {
+	return {
+		cwd,
+		sessionManager: { getSessionId: () => "r12-property", getEntries: () => [], getSessionName: () => "r12" },
+	};
 }
 
 const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
@@ -432,6 +464,125 @@ test("R16 stored entries without a provider match proxy calls one to one", async
 	assert.equal(record.proxy.notRecordedByPi.calls, 1);
 	assert.equal(record.proxy.notRecordedByPi.input, 99);
 	assert.equal(record.proxy.notRecordedByPi.output, 9);
+});
+
+test("R12 property: parent records its proxy and original, child off restores, child on uses its own proxy, across a child of a child", async () => {
+	const real = "https://real.example/provider/v1";
+	const settingsGen = (rand) => ({
+		parentBase: rand() < 0.5 ? null : real,
+		childProxy: rand() < 0.5 ? "1" : "0",
+		grandchildProxy: rand() < 0.5 ? "1" : "0",
+	});
+	let run = 0;
+	await withEnv(async () => {
+		await forAllAsync(
+			settingsGen,
+			async (value) => {
+				const dir = tempDir(`r12-prop-${run++}`);
+				const ctx = ctxOf(dir);
+				const expectedOriginal = value.parentBase ?? "";
+				const expectedUpstream = value.parentBase ?? DEFAULT_COMMANDCODE_API_BASE;
+				const loadSync = () => {
+					const handlers = {};
+					const ready = factory({
+						on(name, handler) {
+							handlers[name] = handler;
+						},
+					});
+					return { ready, handlers };
+				};
+
+				for (const key of [
+					"PI_METER_CONFIG",
+					"PI_METER_SPANS_DIR",
+					"PI_METER_PROXY",
+					"PI_METER_PROXY_UPSTREAM",
+					"PI_METER_PROXY_BASE",
+					"PI_METER_PROXY_ORIGINAL_BASE",
+					"COMMANDCODE_API_BASE",
+				]) {
+					delete process.env[key];
+				}
+				process.env.PI_METER_DIR = dir;
+				process.env.HOME = dir;
+				if (value.parentBase !== null) process.env.COMMANDCODE_API_BASE = value.parentBase;
+				process.env.PI_METER_PROXY = "1";
+
+				let parent;
+				let childEnv;
+				let parentProxy;
+				try {
+					parent = loadSync();
+					await parent.ready;
+					parentProxy = process.env.COMMANDCODE_API_BASE;
+					assert.notEqual(parentProxy, value.parentBase);
+					assert.equal(process.env.PI_METER_PROXY_BASE, parentProxy);
+					assert.equal(process.env.PI_METER_PROXY_ORIGINAL_BASE, expectedOriginal);
+					assert.equal(process.env.PI_METER_PROXY_UPSTREAM, expectedUpstream);
+					childEnv = { ...process.env };
+				} finally {
+					if (parent?.ready) await parent.ready;
+					if (parent?.handlers.session_shutdown) await parent.handlers.session_shutdown({}, ctx);
+				}
+
+				applyEnv({ ...childEnv, PI_METER_PROXY: value.childProxy });
+				const beforeChild = { ...process.env };
+				let child;
+				let childProxy;
+				let grandchildEnv;
+				try {
+					child = loadSync();
+					if (value.childProxy === "0") {
+						assert.equal("COMMANDCODE_API_BASE" in process.env, value.parentBase !== null);
+						assert.equal(process.env.COMMANDCODE_API_BASE, value.parentBase ?? undefined);
+						assert.deepEqual(changedEnv(beforeChild), ["COMMANDCODE_API_BASE"]);
+					}
+					await child.ready;
+					childProxy = process.env.COMMANDCODE_API_BASE;
+					if (value.childProxy === "1") {
+						assert.notEqual(childProxy, parentProxy);
+						assert.notEqual(childProxy, value.parentBase);
+						assert.equal(process.env.PI_METER_PROXY_BASE, childProxy);
+						assert.equal(process.env.PI_METER_PROXY_ORIGINAL_BASE, expectedOriginal);
+						assert.equal(process.env.PI_METER_PROXY_UPSTREAM, expectedUpstream);
+					}
+					grandchildEnv = { ...process.env };
+				} finally {
+					if (child?.ready) await child.ready;
+					if (value.childProxy === "1" && child?.handlers.session_shutdown) {
+						await child.handlers.session_shutdown({}, ctx);
+					}
+				}
+
+				applyEnv({ ...grandchildEnv, PI_METER_PROXY: value.grandchildProxy });
+				const beforeGrand = { ...process.env };
+				let grand;
+				try {
+					grand = loadSync();
+					if (value.grandchildProxy === "0") {
+						assert.equal("COMMANDCODE_API_BASE" in process.env, value.parentBase !== null);
+						assert.equal(process.env.COMMANDCODE_API_BASE, value.parentBase ?? undefined);
+						assert.deepEqual(changedEnv(beforeGrand), value.childProxy === "1" ? ["COMMANDCODE_API_BASE"] : []);
+					}
+					await grand.ready;
+					if (value.grandchildProxy === "1") {
+						const grandProxy = process.env.COMMANDCODE_API_BASE;
+						assert.notEqual(grandProxy, parentProxy);
+						if (value.childProxy === "1") assert.notEqual(grandProxy, childProxy);
+						assert.equal(process.env.PI_METER_PROXY_BASE, grandProxy);
+						assert.equal(process.env.PI_METER_PROXY_ORIGINAL_BASE, expectedOriginal);
+						assert.equal(process.env.PI_METER_PROXY_UPSTREAM, expectedUpstream);
+					}
+				} finally {
+					if (grand?.ready) await grand.ready;
+					if (value.grandchildProxy === "1" && grand?.handlers.session_shutdown) {
+						await grand.handlers.session_shutdown({}, ctx);
+					}
+				}
+			},
+			{ runs: 24 },
+		);
+	});
 });
 
 test("R16 property: recorded totals stay unchanged and not-recorded proxy calls match one to one by provider", async () => {
