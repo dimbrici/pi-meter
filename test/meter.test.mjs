@@ -507,18 +507,40 @@ describe("recordMeter", () => {
 		});
 	});
 
-	test("returns null and writes nothing when there are no calls", () => {
+	test("returns null and writes nothing when there are no calls, tokens or cost", () => {
 		assert.equal(recordMeter({ file, entries: [], session: "s", agent: "a", now }), null);
-		assert.equal(recordMeter({ file, entries: [usageEntry({ input: 5 })], session: "s", agent: "a", now }), null);
+		assert.equal(
+			recordMeter({
+				file,
+				entries: [usageEntry({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })],
+				session: "s",
+				agent: "a",
+				now,
+			}),
+			null,
+		);
 		assert.equal(recordMeter({ file, entries: "nope", session: "s", agent: "a", now }), null);
 		assert.equal(existsSync(file), false);
+	});
+
+	test("records a usage entry without any assistant call", () => {
+		const record = recordMeter({ file, entries: [usageEntry({ input: 5 })], session: "s", agent: "a", now });
+		assert.ok(record, "a usage entry with tokens writes a record");
+		assert.equal(record.calls, 0);
+		assert.equal(record.input, 5);
 	});
 
 	test("returns null and writes nothing when nothing changed since last", () => {
 		const entries = [billed({ input: 10, output: 2 })];
 		const first = recordMeter({ file, entries, session: "s", agent: "a", now });
 		assert.equal(recordMeter({ file, entries, session: "s", agent: "a", now, last: first }), null);
-		assert.equal(lines().length, 1);
+		const more = usageEntry({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0.5 });
+		const changed = [entries[0], more];
+		const second = recordMeter({ file, entries: changed, session: "s", agent: "a", now, last: first });
+		assert.ok(second, "a cost-only usage entry writes a new line");
+		assert.equal(second.cost, first.cost + 0.5);
+		assert.equal(second.calls, first.calls);
+		assert.equal(lines().length, 2);
 	});
 
 	test("appends a second line when a new call arrived, with cumulative totals", () => {
