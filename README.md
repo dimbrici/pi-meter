@@ -23,12 +23,12 @@ pi -e git:github.com/dimbrici/pi-meter
 
 ## Where the records go
 
-At the end of each turn, when the agent settles, after a compaction, when the session tree
-changes, and when the session shuts down, one JSON line with the session's running totals is
-appended to `<name>.jsonl`, but only when there is something new: a session stopped before it
-settles still has its latest record on disk. `<name>` is the session's name in pi (set it with `pi --name` or
-`/name`), or `session-<id>` for a session without one. It needs nothing but pi. The folder
-is the first that applies:
+After each message, at the end of each turn, when the agent settles, after a compaction, when
+the session tree changes, and when the session shuts down, one JSON line with the session's
+running totals is appended to `<name>.jsonl`, but only when calls, tokens or cost changed: a
+session stopped before it settles still has its latest record on disk. `<name>` is the session's
+name in pi (set it with `pi --name` or `/name`), or `session-<id>` for a session without one.
+It needs nothing but pi. The folder is the first that applies:
 
 1. `$PI_METER_DIR`, when set;
 2. `<project>/.planning/meter/`, when the project has a `.planning/` folder;

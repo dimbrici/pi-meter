@@ -246,6 +246,7 @@ describe("meter entry: step spans", () => {
 		const handlers = load();
 		assert.deepEqual(Object.keys(handlers).sort(), [
 			"agent_settled",
+			"message_end",
 			"session_compact",
 			"session_shutdown",
 			"session_start",

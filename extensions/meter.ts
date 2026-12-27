@@ -156,7 +156,6 @@ export default function (pi: ExtensionAPI) {
 	 * storing the message, so count that ending message too unless the entries already hold it.
 	 */
 	const updateTotals = (ctx: any, message?: any) => {
-		if (!own) return;
 		try {
 			if (message?.role === "assistant" || message?.role === "toolResult") {
 				if (!pending.some((seen) => seen === message)) pending.push(message);
@@ -166,6 +165,7 @@ export default function (pi: ExtensionAPI) {
 			pending = pending.filter(
 				(seen) => !entries.some((entry: any) => entry?.type === "message" && entry.message === seen),
 			);
+			if (!own) return;
 			const ending = pending.map((seen) => ({ type: "message", message: seen }));
 			own.setMeter(meterOf(ending.length ? [...entries, ...ending] : entries));
 		} catch {}
@@ -178,9 +178,14 @@ export default function (pi: ExtensionAPI) {
 			const session = ctx.sessionManager.getSessionId();
 			// Read every time: a session can be named or renamed part way.
 			const name = ctx.sessionManager.getSessionName() || `session-${session}`;
+			const listed = ctx.sessionManager.getEntries();
+			const entries = Array.isArray(listed) ? listed : [];
+			const ending = pending
+				.filter((seen) => !entries.some((entry: any) => entry?.type === "message" && entry.message === seen))
+				.map((seen) => ({ type: "message", message: seen }));
 			const record = recordMeter({
 				file: meterFile(ctx.cwd, name),
-				entries: ctx.sessionManager.getEntries(),
+				entries: ending.length ? [...entries, ...ending] : entries,
 				session,
 				agent: name,
 				cwd: ctx.cwd,
@@ -216,6 +221,11 @@ export default function (pi: ExtensionAPI) {
 			}),
 		);
 	});
+	pi.on("message_end", async (event: any, ctx: any) => {
+		updateTotals(ctx, event?.message);
+		recordSession(ctx);
+		if (event?.message?.role === "assistant") guard((t) => t.assistantEnd(event.message));
+	});
 	pi.on("session_shutdown", async (_event: any, ctx: any) => {
 		updateTotals(ctx);
 		recordSession(ctx);
@@ -235,10 +245,6 @@ export default function (pi: ExtensionAPI) {
 		});
 		pi.on("turn_start", async (event: any) => guard((t) => t.turnStart({ turnIndex: event?.turnIndex })));
 		pi.on("before_provider_request", async () => guard((t) => t.providerRequest()));
-		pi.on("message_end", async (event: any, ctx: any) => {
-			updateTotals(ctx, event?.message);
-			if (event?.message?.role === "assistant") guard((t) => t.assistantEnd(event.message));
-		});
 		// Returns nothing: a value here would cancel or replace pi's compaction.
 		pi.on("session_before_compact", async () => guard((t) => t.compactionStart()));
 		pi.on("tool_execution_start", async (event: any) => guard((t) => t.toolStart(event ?? {})));
