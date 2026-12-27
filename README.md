@@ -102,16 +102,19 @@ with that load order, and the session record claims no proxy coverage. A child p
 `PI_METER_PROXY=1` starts its own proxy to the address in `PI_METER_PROXY_UPSTREAM`, and
 reloading the extension reuses that real upstream instead of proxying the proxy.
 
-The proxy passes requests and replies through unchanged and appends one compact line per
-finished call to `proxy.jsonl` in the meter folder (or `$PI_METER_PROXY_LOG`). The log holds no
-API keys, headers or message text; each line carries the session id, model, token counts, cost
-and whether usage was known. A reply with no usage is recorded with an unknown cost (`null`),
-never as zero.
+The proxy passes requests and replies through unchanged and appends one compact line per model
+call to `proxy.jsonl` in the meter folder (or `$PI_METER_PROXY_LOG`). Model calls are `POST`
+paths ending in `/responses`, `/chat/completions` or `/messages`; quota, whoami and login
+checks pass through unlogged. The log holds no API keys, headers or message text; each line
+carries the session id, model, token counts, cost and whether usage was known. A reply with no
+usage, or a call cut off before its reply ends, is recorded with an unknown cost (`null`),
+never as zero. A session record includes only log lines with its own session id.
 
 A session record keeps pi's own totals unchanged and adds a separate `proxy` field:
 `calls`, token counts, `cost`, `unknownCost` (calls with unknown cost), and a separate
 `notRecordedByPi` figure for proxy-seen calls whose four token counts match no stored usage
-entry of the same provider, matched one to one. The two figures are never added together.
+entry of the same provider or of an entry without a provider, matched one to one. The two
+figures are never added together.
 
 What cannot be seen: calls to providers other than Command Code, calls that do not go through
 `COMMANDCODE_API_BASE` or the local proxy (for example when the extension is loaded too late),
