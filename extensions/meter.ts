@@ -262,17 +262,19 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("session_shutdown", async (_event: any, ctx: any) => {
 		if (proxyReady) await proxyReady;
+		let closing: any = null;
+		try {
+			closing = proxy?.close?.();
+		} catch {}
+		await Promise.resolve(closing);
+		// Closing cuts off in-flight calls and logs them; read those lines before the final record.
 		updateTotals(ctx);
 		recordSession(ctx);
 		guard((t) => t.shutdown());
 		tracer = null;
 		own = null;
-		let closing: any = null;
-		try {
-			closing = proxy?.close?.();
-		} catch {}
 		// pi awaits this handler on exit and on SIGTERM/SIGHUP; the sink's timeout bounds it.
-		await Promise.allSettled([sink?.flush(), Promise.resolve(closing)]);
+		await sink?.flush();
 	});
 	if (dir) {
 		pi.on("agent_start", async () => guard((t) => t.agentStart()));
