@@ -39,14 +39,14 @@ Test: `test/spec.property.test.mjs`
 
 ## R6: Measuring never throws into the session and changes what pi sees only through the opt-in proxy
 
-Every pi event handler returns no value, resolves without throwing or changing its event, context, session entries or registered tools, even when the context or disk state is malformed; with the proxy off measuring changes nothing else pi sees, and with the proxy on the only change to what pi sees is that `COMMANDCODE_API_BASE` points at the local proxy and the real address is kept in `PI_METER_PROXY_UPSTREAM` while the server runs.
+Every pi event handler returns no value, resolves without throwing or changing its event, context, session entries or registered tools, even when the context or disk state is malformed; with the proxy off measuring changes nothing else pi sees except that at load time it restores `COMMANDCODE_API_BASE` when it equals the parent proxy address recorded in `PI_METER_PROXY_BASE`, setting it to the real value recorded in `PI_METER_PROXY_ORIGINAL_BASE` or deleting it when that recorded value is empty (the parent recorded that the variable was unset), and never touches an address the user set themselves, even a loopback one; with the proxy on the only changes to what pi sees are that `COMMANDCODE_API_BASE` points at the local proxy, the real address is kept in `PI_METER_PROXY_UPSTREAM`, the proxy address it set is recorded in `PI_METER_PROXY_BASE` and the real value, or empty when it was unset, is recorded in `PI_METER_PROXY_ORIGINAL_BASE` while the server runs.
 
 Kept in: `extensions/meter.ts`
 Test: `test/spec.property.test.mjs`, `test/proxy.test.mjs`
 
 ## R7: The proxy is off by default
 
-With `PI_METER_PROXY` not set to `1`, measuring starts no proxy server and changes no environment variable.
+With `PI_METER_PROXY` not set to `1`, measuring starts no proxy server and changes no environment variable except the `COMMANDCODE_API_BASE` restoration in R6.
 
 Kept in: `extensions/meter.ts`, `lib/proxy.mjs`
 Test: `test/proxy.test.mjs`
@@ -79,9 +79,9 @@ The proxy log contains no keys, headers or message text — no API key, header v
 Kept in: `lib/proxy.mjs`
 Test: `test/proxy.property.test.mjs`
 
-## R12: A child process gets its own proxy and a reload never proxies the proxy
+## R12: A parent records its proxy and real address; a child restores or gets its own; a reload never proxies the proxy
 
-A child pi process with `PI_METER_PROXY=1` starts its own proxy to the real address kept in `PI_METER_PROXY_UPSTREAM` and never depends on its parent's proxy, and loading the extension again in the same process keeps that real upstream instead of proxying the proxy.
+When a parent turns the proxy on it records in `PI_METER_PROXY_BASE` the proxy address it set in `COMMANDCODE_API_BASE` and in `PI_METER_PROXY_ORIGINAL_BASE` the real value that was there, or the empty value when `COMMANDCODE_API_BASE` was unset. A child pi process with `PI_METER_PROXY=1` starts its own proxy to the real address kept in `PI_METER_PROXY_UPSTREAM`, records the same two values for its own proxy, and never depends on its parent's proxy. A child pi process with the proxy off whose `COMMANDCODE_API_BASE` equals a recorded parent proxy address restores the real value from `PI_METER_PROXY_ORIGINAL_BASE` at load time, before the provider loads, deleting `COMMANDCODE_API_BASE` when that recorded real value is empty, and never touches an address the user set themselves, even a loopback one. Loading the extension again in the same process keeps that real upstream instead of proxying the proxy. Still uncovered: a child that does not load pi-meter, or loads it after the Command Code provider, still sends through the parent's proxy.
 
 Kept in: `lib/proxy.mjs`, `extensions/meter.ts`
 Test: `test/proxy.test.mjs`

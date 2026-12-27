@@ -87,20 +87,29 @@ tools and compaction; it leaves out model calls an extension makes without recor
 
 pi only stores model calls it makes itself, so a call an extension makes in the background
 does not appear in the session file and the totals above miss it. To see those calls, turn on
-the opt-in proxy with `PI_METER_PROXY=1`. It is off by default: no server starts and no
-environment variable changes unless `PI_METER_PROXY` is exactly `1`.
+the opt-in proxy with `PI_METER_PROXY=1`. It is off by default: no server starts. With it off,
+the only environment change is restoring `COMMANDCODE_API_BASE` when it equals the parent
+proxy address recorded in `PI_METER_PROXY_BASE`: it is set to the real value recorded in
+`PI_METER_PROXY_ORIGINAL_BASE`, or deleted when that recorded value is empty (the parent
+recorded the variable was unset). An address the user set themselves is never touched, even a
+loopback one.
 
-Only the **Command Code provider** is supported in this version. The proxy changes only
-`COMMANDCODE_API_BASE`, pointing it at the local proxy, and keeps the real provider address in
-`PI_METER_PROXY_UPSTREAM` while the server runs. Other provider base variables are left
-alone and their calls are not metered.
+Only the **Command Code provider** is supported in this version. With the proxy on, it sets
+`COMMANDCODE_API_BASE` to the local proxy, keeps the real provider address in
+`PI_METER_PROXY_UPSTREAM`, records the proxy address it set in `PI_METER_PROXY_BASE` and records
+the real value (or an empty value when it was unset) in `PI_METER_PROXY_ORIGINAL_BASE` while the
+server runs. Other provider base variables are left alone and their calls are not metered.
 
 **Load order matters.** `pi-meter` must be listed before `pi-commandcode-provider` when pi loads
 extensions, because the Command Code provider reads `COMMANDCODE_API_BASE` when it is loaded.
 If the selected model does not point at the proxy at session start, pi-meter tells you once
-with that load order, and the session record claims no proxy coverage. A child process with
-`PI_METER_PROXY=1` starts its own proxy to the address in `PI_METER_PROXY_UPSTREAM`, and
-reloading the extension reuses that real upstream instead of proxying the proxy.
+with that load order, and the session record claims no proxy coverage. A child pi process with
+`PI_METER_PROXY=1` starts its own proxy to the address in `PI_METER_PROXY_UPSTREAM` and records
+its own proxy address and real value, so it never depends on its parent's proxy. A child with
+the proxy off restores the real provider address from the parent's record at load time, before
+the provider loads. Loading the extension again reuses that real upstream instead of proxying
+the proxy. Still uncovered: a child that does not load pi-meter, or loads it after the Command
+Code provider, still sends through the parent's proxy.
 
 The proxy passes requests and replies through unchanged and appends one compact line per model
 call to `proxy.jsonl` in the meter folder (or `$PI_METER_PROXY_LOG`). Model calls are `POST`
@@ -108,8 +117,8 @@ paths ending in `/responses`, `/chat/completions` or `/messages`; quota, whoami 
 checks pass through unlogged. The log holds no API keys, headers or message text; each line
 carries the session id, model, token counts, cost and whether usage was known. A reply with no
 usage, or a call cut off before its reply ends, is recorded with an unknown cost (`null`),
-never as zero. A session record includes only log lines with its own session id, including calls cut off when
-pi closes the proxy at exit.
+never as zero. A session record includes only log lines with its own session id, including calls
+cut off when pi closes the proxy at exit.
 
 A session record keeps pi's own totals unchanged and adds a separate `proxy` field:
 `calls`, token counts, `cost`, `unknownCost` (calls with unknown cost), and a separate
