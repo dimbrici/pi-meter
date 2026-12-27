@@ -108,7 +108,8 @@ paths ending in `/responses`, `/chat/completions` or `/messages`; quota, whoami 
 checks pass through unlogged. The log holds no API keys, headers or message text; each line
 carries the session id, model, token counts, cost and whether usage was known. A reply with no
 usage, or a call cut off before its reply ends, is recorded with an unknown cost (`null`),
-never as zero. A session record includes only log lines with its own session id.
+never as zero. A session record includes only log lines with its own session id, including calls cut off when
+pi closes the proxy at exit.
 
 A session record keeps pi's own totals unchanged and adds a separate `proxy` field:
 `calls`, token counts, `cost`, `unknownCost` (calls with unknown cost), and a separate
