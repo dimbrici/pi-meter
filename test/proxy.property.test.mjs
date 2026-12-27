@@ -140,6 +140,7 @@ test("R9 property: method, path, headers, body, status, reply headers and reply 
 				assert.equal(got.method, value.method);
 				assert.equal(got.path, path);
 				assert.equal(got.headers[value.headerName.toLowerCase()], value.headerValue);
+				assert.equal(got.headers.host, new URL(upstream.url).host);
 				assert.deepEqual(got.body, requestBody);
 				assert.equal(response.status, value.status);
 				assert.equal(response.headers["x-reply"], value.replyHeader);
@@ -190,7 +191,7 @@ test("R11 property: the proxy log holds no keys, headers or message text", async
 				const sessionId = `r11-${run++}`;
 				proxy.setSessionId(sessionId);
 				const before = readProxyLog(logFile).length;
-				await request(`${proxy.origin}/chat`, {
+				await request(`${proxy.origin}/v1/chat/completions`, {
 					method: "POST",
 					headers: {
 						authorization: `Bearer ${value.apiKey}`,
@@ -230,8 +231,8 @@ test("R14 property: token counts follow pi's meaning and cost uses pi's price ta
 		const chunks = [];
 		req.on("data", (chunk) => chunks.push(chunk));
 		req.on("end", () => {
-			res.setHeader("content-type", "application/json");
-			res.end(JSON.stringify(current.response));
+			res.setHeader("content-type", current.contentType);
+			res.end(current.body);
 		});
 	});
 	const proxy = await startProxy({
@@ -251,7 +252,7 @@ test("R14 property: token counts follow pi's meaning and cost uses pi's price ta
 				cacheRead: 1 + Math.floor(rand() * 50000),
 				cacheWrite: 1 + Math.floor(rand() * 50000),
 			};
-			const style = ["chat", "responses", "anthropic"][Math.floor(rand() * 3)];
+			const style = ["chat", "responses", "anthropic", "anthropic-stream"][Math.floor(rand() * 4)];
 			const model = `model-${Math.floor(rand() * 100000)}`;
 			return { input, output, cacheRead, cacheWrite, rates, style, model };
 		};
@@ -262,33 +263,42 @@ test("R14 property: token counts follow pi's meaning and cost uses pi's price ta
 				const sessionId = `r14-${run++}`;
 				proxy.setSessionId(sessionId);
 				let usage;
-				if (value.style === "chat") {
-					usage = {
-						prompt_tokens: value.input + value.cacheRead + value.cacheWrite,
-						completion_tokens: value.output,
-						prompt_tokens_details: {
-							cached_tokens: value.cacheRead,
-							cache_write_tokens: value.cacheWrite,
-						},
-					};
-				} else if (value.style === "responses") {
-					usage = {
-						input_tokens: value.input + value.cacheRead + value.cacheWrite,
-						output_tokens: value.output,
-						input_tokens_details: {
-							cached_tokens: value.cacheRead,
-							cache_write_tokens: value.cacheWrite,
-						},
+				if (value.style === "anthropic-stream") {
+					current = {
+						contentType: "text/event-stream",
+						body:
+							`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: value.input, output_tokens: 1, cache_read_input_tokens: value.cacheRead, cache_creation_input_tokens: value.cacheWrite } } })}\n\n` +
+							`event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", usage: { output_tokens: value.output } })}\n\n`,
 					};
 				} else {
-					usage = {
-						input_tokens: value.input,
-						output_tokens: value.output,
-						cache_read_input_tokens: value.cacheRead,
-						cache_creation_input_tokens: value.cacheWrite,
-					};
+					if (value.style === "chat") {
+						usage = {
+							prompt_tokens: value.input + value.cacheRead + value.cacheWrite,
+							completion_tokens: value.output,
+							prompt_tokens_details: {
+								cached_tokens: value.cacheRead,
+								cache_write_tokens: value.cacheWrite,
+							},
+						};
+					} else if (value.style === "responses") {
+						usage = {
+							input_tokens: value.input + value.cacheRead + value.cacheWrite,
+							output_tokens: value.output,
+							input_tokens_details: {
+								cached_tokens: value.cacheRead,
+								cache_write_tokens: value.cacheWrite,
+							},
+						};
+					} else {
+						usage = {
+							input_tokens: value.input,
+							output_tokens: value.output,
+							cache_read_input_tokens: value.cacheRead,
+							cache_creation_input_tokens: value.cacheWrite,
+						};
+					}
+					current = { contentType: "application/json", body: JSON.stringify({ usage }) };
 				}
-				current = { response: { usage } };
 				proxy.setModelRegistry({
 					find(provider, modelId) {
 						assert.equal(provider, "commandcode");
@@ -297,7 +307,7 @@ test("R14 property: token counts follow pi's meaning and cost uses pi's price ta
 					},
 				});
 				const before = readProxyLog(logFile).length;
-				await request(`${proxy.origin}/v1/chat`, {
+				await request(`${proxy.origin}/v1/messages`, {
 					method: "POST",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ model: value.model }),
@@ -364,7 +374,7 @@ test("R15 property: a call with no usage has unknown cost, never zero", async ()
 				current = value();
 				proxy.setSessionId(`r15-${run++}`);
 				const before = readProxyLog(logFile).length;
-				await request(`${proxy.origin}/v1/chat`, {
+				await request(`${proxy.origin}/v1/chat/completions`, {
 					method: "POST",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ model: "m" }),
@@ -381,6 +391,47 @@ test("R15 property: a call with no usage has unknown cost, never zero", async ()
 		await proxy.close();
 		await upstream.close();
 	}
+});
+
+test("R16 stored entries without a provider match proxy calls one to one", async () => {
+	const dir = tempDir("r16-no-provider");
+	const usage = (input, output, cacheRead = 0, cacheWrite = 0) => ({
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens: input + output + cacheRead + cacheWrite,
+		cost: { total: 0 },
+	});
+	const entries = [
+		{ type: "message", message: { role: "assistant", provider: "commandcode", model: "m", usage: usage(10, 2) } },
+		{ type: "message", message: { role: "toolResult", toolCallId: "t1", usage: usage(5, 1) } },
+		{ type: "compaction", timestamp: 1, usage: usage(7, 3, 2, 1) },
+		{ type: "branch_summary", id: "b1", timestamp: 2, usage: usage(8, 4) },
+		{ type: "usage", timestamp: 3, usage: usage(6, 2) },
+	];
+	const call = (input, output, cacheRead = 0, cacheWrite = 0) => ({
+		provider: "commandcode",
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens: input + output + cacheRead + cacheWrite,
+		cost: null,
+		usageKnown: true,
+	});
+	const record = recordMeter({
+		file: join(dir, "records.jsonl"),
+		entries,
+		session: "s-r16-no-provider",
+		agent: "a",
+		cwd: dir,
+		proxyCalls: [call(10, 2), call(5, 1), call(7, 3, 2, 1), call(8, 4), call(6, 2), call(99, 9, 9, 9)],
+	});
+	assert.equal(record.proxy.calls, 6);
+	assert.equal(record.proxy.notRecordedByPi.calls, 1);
+	assert.equal(record.proxy.notRecordedByPi.input, 99);
+	assert.equal(record.proxy.notRecordedByPi.output, 9);
 });
 
 test("R16 property: recorded totals stay unchanged and not-recorded proxy calls match one to one by provider", async () => {
@@ -420,19 +471,21 @@ test("R16 property: recorded totals stay unchanged and not-recorded proxy calls 
 			cost: { total: stored.cost / 1e6 },
 		};
 		const timestamp = Date.parse("2026-01-01T00:00:00.000Z") + index * 1000;
-		if (stored.kind === "assistant" || stored.kind === "toolResult") {
+		if (stored.kind === "assistant") {
 			return {
 				type: "message",
 				timestamp,
-				message: {
-					role: stored.kind,
-					provider: stored.provider,
-					model: "m",
-					usage,
-				},
+				message: { role: stored.kind, provider: stored.provider, model: "m", usage },
 			};
 		}
-		return { type: stored.kind, timestamp, provider: stored.provider, usage };
+		if (stored.kind === "toolResult") {
+			return { type: "message", timestamp, message: { role: stored.kind, toolCallId: "t1", usage } };
+		}
+		return { type: stored.kind, timestamp, usage };
+	}
+
+	function storedProvider(stored) {
+		return stored.kind === "assistant" ? stored.provider : null;
 	}
 
 	function callOf(call) {
@@ -491,11 +544,13 @@ test("R16 property: recorded totals stay unchanged and not-recorded proxy calls 
 			const entries = value.stored.map(entryOf);
 			const calls = value.calls.map(callOf);
 			const available = new Map();
+			const wildcard = new Map();
 			for (const item of value.stored) {
 				const key = `${item.counts.input}:${item.counts.output}:${item.counts.cacheRead}:${item.counts.cacheWrite}`;
-				const bucket = available.get(item.provider) ?? new Map();
-				bucket.set(key, (bucket.get(key) ?? 0) + 1);
-				available.set(item.provider, bucket);
+				const provider = storedProvider(item);
+				const target = provider === null ? wildcard : (available.get(provider) ?? new Map());
+				target.set(key, (target.get(key) ?? 0) + 1);
+				if (provider !== null) available.set(provider, target);
 			}
 			const expectedMissing = [];
 			for (const call of calls) {
@@ -505,9 +560,13 @@ test("R16 property: recorded totals stay unchanged and not-recorded proxy calls 
 				}
 				const key = `${call.input}:${call.output}:${call.cacheRead}:${call.cacheWrite}`;
 				const bucket = available.get(call.provider);
-				const left = bucket?.get(key) ?? 0;
+				let left = bucket?.get(key) ?? 0;
 				if (left > 0) bucket.set(key, left - 1);
-				else expectedMissing.push(call);
+				else {
+					left = wildcard.get(key) ?? 0;
+					if (left > 0) wildcard.set(key, left - 1);
+					else expectedMissing.push(call);
+				}
 			}
 			const session = `r16-${run++}`;
 			const record = recordMeter({

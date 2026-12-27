@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -280,6 +280,7 @@ test("R9 requests and replies pass through unchanged and arrive as they are sent
 			assert.equal(received[0].url, "/alpha/beta?q=1");
 			assert.equal(received[0].headers["x-custom"], "value-1");
 			assert.equal(received[0].headers["x-second"], "value-2");
+			assert.equal(received[0].headers.host, new URL(upstream.url).host);
 			assert.equal(received[0].headers.authorization, "Bearer secret-key");
 			assert.deepEqual(received[0].body, body);
 			assert.equal(response.status, 207);
@@ -330,7 +331,7 @@ test("R9 when the caller gives up the proxy cancels the upstream request", async
 		const proxy = await startProxy({ env, logFile: join(dir, "proxy.jsonl"), sessionId: "s-abort" });
 		try {
 			await new Promise((resolve) => {
-				const req = http.request(`${proxy.origin}/hang`, { agent: false }, (res) => {
+				const req = http.request(`${proxy.origin}/v1/chat/completions`, { agent: false }, (res) => {
 					res.once("data", () => {
 						req.destroy();
 						resolve();
@@ -416,7 +417,7 @@ test("R12 a child process gets its own proxy and a reload never proxies the prox
 				await handlers.session_start({}, ctx);
 				const base = process.env.COMMANDCODE_API_BASE;
 				const body = await new Promise((resolve, reject) => {
-					const req = http.request(base + "/child", { agent: false }, (res) => {
+					const req = http.request(base + "/child/chat/completions", { agent: false }, (res) => {
 						let text = "";
 						res.on("data", (chunk) => { text += chunk; });
 						res.on("end", () => resolve(text));
@@ -442,7 +443,7 @@ test("R12 a child process gets its own proxy and a reload never proxies the prox
 			assert.notEqual(result.base, parentProxy.url);
 			assert.notEqual(result.base, real.url);
 			assert.equal(JSON.parse(result.body).via, "real");
-			assert.ok(realPaths.includes("/child"));
+			assert.ok(realPaths.includes("/child/chat/completions"));
 			assert.equal(parentHits, 0);
 		} finally {
 			await real.close();
@@ -457,32 +458,44 @@ test("R12 a child process gets its own proxy and a reload never proxies the prox
 			real2Paths.push(req.url);
 			res.end("real2");
 		});
+		let ext1;
+		let ext2;
 		try {
 			process.env.PI_METER_PROXY = "1";
 			process.env.PI_METER_PROXY_LOG = logFile;
 			process.env.COMMANDCODE_API_BASE = real2.url;
 			const before = process.env.COMMANDCODE_API_BASE;
-			const ext1 = await loadExtension();
+			ext1 = await loadExtension();
 			const base1 = process.env.COMMANDCODE_API_BASE;
 			assert.notEqual(base1, before);
 			assert.equal(process.env.PI_METER_PROXY_UPSTREAM, before);
-			await request(`${base1}/first`);
+			await request(`${base1}/first/chat/completions`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ model: "m" }),
+			});
 			const linesAfterFirst = readProxyLog(logFile).length;
 			assert.equal(linesAfterFirst, 1);
 
-			const ext2 = await loadExtension();
+			ext2 = await loadExtension();
 			const base2 = process.env.COMMANDCODE_API_BASE;
 			assert.notEqual(base2, base1);
 			assert.equal(process.env.PI_METER_PROXY_UPSTREAM, before);
-			await request(`${base2}/second`);
+			await request(`${base2}/second/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ model: "m" }),
+			});
 			assert.equal(readProxyLog(logFile).length, linesAfterFirst + 1);
-			assert.deepEqual(real2Paths, ["/first", "/second"]);
+			assert.deepEqual(real2Paths, ["/first/chat/completions", "/second/messages"]);
 
 			await ext2.handlers.session_shutdown({}, undefined);
 			await ext1.handlers.session_shutdown({}, undefined);
 			assert.equal(process.env.COMMANDCODE_API_BASE, before);
 			assert.equal(process.env.PI_METER_PROXY_UPSTREAM, undefined);
 		} finally {
+			if (ext2) await ext2.handlers.session_shutdown({}, undefined);
+			if (ext1) await ext1.handlers.session_shutdown({}, undefined);
 			await real2.close();
 		}
 	});
@@ -513,8 +526,8 @@ test("R13 every proxy log line carries the session id", async () => {
 			});
 			await ext.handlers.session_start({}, ctx);
 			const base = process.env.COMMANDCODE_API_BASE;
-			await request(`${base}/one`, { method: "POST", body: JSON.stringify({ model: "m" }) });
-			await request(`${base}/two`, { method: "POST", body: JSON.stringify({ model: "m" }) });
+			await request(`${base}/v1/one/chat/completions`, { method: "POST", body: JSON.stringify({ model: "m" }) });
+			await request(`${base}/v1/two/messages`, { method: "POST", body: JSON.stringify({ model: "m" }) });
 			const logFile = join(dir, "proxy.jsonl");
 			await waitFor(() => readProxyLog(logFile).length === 2);
 			const lines = readProxyLog(logFile);
@@ -523,6 +536,209 @@ test("R13 every proxy log line carries the session id", async () => {
 			await ext.handlers.session_shutdown({}, ctx);
 		} finally {
 			await upstream.close();
+		}
+	});
+});
+
+test("R16 a session record counts only proxy calls with its own session id", async () => {
+	await withEnv(async () => {
+		const dir = isolate("r16-session");
+		process.env.PI_METER_DIR = dir;
+		const logFile = join(dir, "proxy.jsonl");
+		const upstream = await serve((req, res) => {
+			req.resume();
+			res.end("ok");
+		});
+		let ext;
+		const ctxA = ctxOf({ id: "a", name: "session-a", cwd: dir });
+		const ctxB = ctxOf({ id: "b", name: "session-b", cwd: dir });
+		try {
+			process.env.PI_METER_PROXY = "1";
+			process.env.PI_METER_PROXY_LOG = logFile;
+			process.env.COMMANDCODE_API_BASE = upstream.url;
+			ext = await loadExtension();
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(
+				logFile,
+				`${JSON.stringify({ sessionId: "a", provider: "commandcode", input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: 0.01, usageKnown: true })}\n${JSON.stringify({ sessionId: "b", provider: "commandcode", input: 20, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 22, cost: 0.02, usageKnown: true })}\n`,
+			);
+			await ext.handlers.session_start({}, ctxA);
+			await ext.handlers.agent_settled({}, ctxA);
+			const recordA = JSON.parse(readFileSync(join(dir, "session-a.jsonl"), "utf8").trim().split("\n").at(-1));
+			assert.equal(recordA.proxy.calls, 1);
+			assert.equal(recordA.proxy.input, 10);
+			assert.equal(recordA.proxy.notRecordedByPi.calls, 1);
+
+			await ext.handlers.session_start({}, ctxB);
+			await ext.handlers.agent_settled({}, ctxB);
+			const recordB = JSON.parse(readFileSync(join(dir, "session-b.jsonl"), "utf8").trim().split("\n").at(-1));
+			assert.equal(recordB.proxy.calls, 1);
+			assert.equal(recordB.proxy.input, 20);
+		} finally {
+			if (ext) await ext.handlers.session_shutdown({}, ctxB);
+			await upstream.close();
+		}
+	});
+});
+
+test("R14 Anthropic streaming keeps input and cache counts from message_start and output from message_delta", async () => {
+	await withEnv(async () => {
+		const dir = isolate("r14-stream");
+		const logFile = join(dir, "proxy.jsonl");
+		const upstream = await serve((req, res) => {
+			req.resume();
+			req.on("end", () => {
+				res.setHeader("content-type", "text/event-stream");
+				res.end(
+					`event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 25, output_tokens: 1, cache_read_input_tokens: 5, cache_creation_input_tokens: 3 } } })}\n\n` +
+						`event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", usage: { output_tokens: 9 } })}\n\n`,
+				);
+			});
+		});
+		const proxy = await startProxy({
+			env: { COMMANDCODE_API_BASE: upstream.url },
+			logFile,
+			sessionId: "s-r14-stream",
+		});
+		try {
+			proxy.setModelRegistry({
+				find: (provider, model) => ({
+					provider,
+					id: model,
+					cost: { input: 1_000_000, output: 2_000_000, cacheRead: 3_000_000, cacheWrite: 4_000_000 },
+				}),
+			});
+			await request(`${proxy.origin}/v1/messages`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ model: "claude" }),
+			});
+			const line = readProxyLog(logFile).at(-1);
+			assert.equal(line.input, 25);
+			assert.equal(line.output, 9);
+			assert.equal(line.cacheRead, 5);
+			assert.equal(line.cacheWrite, 3);
+			assert.equal(line.totalTokens, 42);
+			assert.equal(line.cost, 70);
+			assert.equal(line.usageKnown, true);
+		} finally {
+			await proxy.close();
+			await upstream.close();
+		}
+	});
+});
+
+test("only POST model paths ending in /responses, /chat/completions or /messages are logged", async () => {
+	await withEnv(async () => {
+		const dir = isolate("model-paths");
+		const logFile = join(dir, "proxy.jsonl");
+		const seen = [];
+		const upstream = await serve((req, res) => {
+			const chunks = [];
+			req.on("data", (chunk) => chunks.push(chunk));
+			req.on("end", () => {
+				seen.push(`${req.method} ${req.url}`);
+				res.setHeader("content-type", "application/json");
+				res.end(JSON.stringify({ usage: { prompt_tokens: 2, completion_tokens: 1 } }));
+			});
+		});
+		const proxy = await startProxy({
+			env: { COMMANDCODE_API_BASE: upstream.url },
+			logFile,
+			sessionId: "s-model-paths",
+		});
+		try {
+			const cases = [
+				["POST", "/v1/responses", "m-responses", true],
+				["POST", "/v1/chat/completions?x=1", "m-chat", true],
+				["POST", "/v1/messages", "m-messages", true],
+				["POST", "/v1/quota", "no-quota", false],
+				["POST", "/v1/whoami", "no-whoami", false],
+				["POST", "/v1/login", "no-login", false],
+				["GET", "/v1/chat/completions", "no-get", false],
+				["POST", "/v1/chat/completions/extra", "no-extra", false],
+			];
+			for (const [method, path, model] of cases) {
+				await request(`${proxy.origin}${path}`, {
+					method,
+					headers: { "content-type": "application/json" },
+					body: method === "POST" ? JSON.stringify({ model }) : undefined,
+				});
+			}
+			await waitFor(() => readProxyLog(logFile).length === 3);
+			await new Promise((resolve) => setTimeout(resolve, 40));
+			const lines = readProxyLog(logFile);
+			assert.equal(lines.length, 3);
+			assert.deepEqual(lines.map((line) => line.model).sort(), ["m-chat", "m-messages", "m-responses"]);
+			assert.equal(seen.length, cases.length);
+		} finally {
+			await proxy.close();
+			await upstream.close();
+		}
+	});
+});
+
+test("R15 a cut-off model call is logged once with unknown cost", async () => {
+	await withEnv(async () => {
+		for (const kind of ["caller", "reset", "error"]) {
+			const dir = isolate(`r15-${kind}`);
+			const logFile = join(dir, "proxy.jsonl");
+			let upstream;
+			let upstreamUrl;
+			if (kind === "error") {
+				const blocker = await serve(() => {});
+				upstreamUrl = blocker.url;
+				await blocker.close();
+			} else {
+				upstream = await serve((req, res) => {
+					req.resume();
+					req.on("end", () => {
+						res.writeHead(200, { "content-type": "application/json" });
+						res.write('{"usage":');
+						if (kind === "reset") setTimeout(() => res.destroy(), 20);
+					});
+				});
+				upstreamUrl = upstream.url;
+			}
+			const proxy = await startProxy({
+				env: { COMMANDCODE_API_BASE: upstreamUrl },
+				logFile,
+				sessionId: `s-r15-${kind}`,
+			});
+			try {
+				await new Promise((resolve) => {
+					const req = http.request(
+						`${proxy.origin}/v1/chat/completions`,
+						{ method: "POST", headers: { "content-type": "application/json" }, agent: false },
+						(res) => {
+							res.on("error", resolve);
+							res.on("close", resolve);
+							res.on("end", resolve);
+							if (kind === "caller") {
+								res.once("data", () => {
+									req.destroy();
+									resolve();
+								});
+							} else {
+								res.resume();
+							}
+						},
+					);
+					req.on("error", resolve);
+					req.end(JSON.stringify({ model: "m" }));
+					setTimeout(resolve, 500);
+				});
+				await waitFor(() => readProxyLog(logFile).length === 1);
+				await new Promise((resolve) => setTimeout(resolve, 40));
+				const lines = readProxyLog(logFile);
+				assert.equal(lines.length, 1);
+				assert.equal(lines[0].cost, null);
+				assert.equal(lines[0].usageKnown, false);
+				assert.equal(lines[0].sessionId, `s-r15-${kind}`);
+			} finally {
+				await proxy.close();
+				await upstream?.close();
+			}
 		}
 	});
 });
