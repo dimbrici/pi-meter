@@ -53,7 +53,7 @@ Test: `test/proxy.test.mjs`
 
 ## R8: A proxy that cannot start leaves pi on the direct provider path
 
-If the proxy server cannot start, `COMMANDCODE_API_BASE` stays at the real provider address (or unset, as it was) so pi talks to the provider directly.
+If the proxy server cannot start, or `HTTP_PROXY` or `HTTPS_PROXY` (in either case) is set, `COMMANDCODE_API_BASE` stays at the real provider address (or unset, as it was) so pi talks to the provider directly, and the user is told why.
 
 Kept in: `lib/proxy.mjs`, `extensions/meter.ts`
 Test: `test/proxy.test.mjs`
@@ -95,7 +95,7 @@ Test: `test/proxy.test.mjs`
 
 ## R14: Proxy token counts follow pi's meaning and cost uses pi's price table
 
-The proxy records token counts with pi's meaning — an OpenAI-style input count that includes cached tokens has those cached tokens subtracted so input, cache read and cache write match pi's fields — and computes each call's cost from pi's model price table for the requested model.
+The proxy records token counts with pi's meaning — an OpenAI-style input count that includes cached tokens has those cached tokens subtracted so input, cache read and cache write match pi's fields — and computes each call's cost from pi's model price table for the requested model, doubled for the DeepSeek V4 models that Command Code charges twice for on weekdays 01:00-04:00 and 06:00-10:00 UTC, judged when the request starts.
 
 Kept in: `lib/proxy.mjs`
 Test: `test/proxy.property.test.mjs`

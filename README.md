@@ -100,6 +100,10 @@ Only the **Command Code provider** is supported in this version. With the proxy 
 the real value (or an empty value when it was unset) in `PI_METER_PROXY_ORIGINAL_BASE` while the
 server runs. Other provider base variables are left alone and their calls are not metered.
 
+The proxy does not start when `HTTP_PROXY` or `HTTPS_PROXY` is set; pi-meter says so and calls
+go straight to the provider. Costs follow pi's price table, doubled for DeepSeek V4 models in
+Command Code's weekday peak hours (01:00-04:00 and 06:00-10:00 UTC), as its provider does.
+
 **Load order matters.** `pi-meter` must be listed before `pi-commandcode-provider` when pi loads
 extensions, because the Command Code provider reads `COMMANDCODE_API_BASE` when it is loaded.
 If the selected model does not point at the proxy at session start, pi-meter tells you once
