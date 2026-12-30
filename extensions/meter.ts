@@ -81,12 +81,15 @@ export default function (pi: ExtensionAPI) {
 	let proxyReady: Promise<void> | undefined;
 	let proxyLogFile = process.env.PI_METER_PROXY_LOG || meterFile(process.cwd(), "proxy");
 	const proxyNoticed = new Set<string>();
+	let proxyFailure = "";
 	if (proxyOn) {
 		proxyReady = startProxy({ env: process.env, logFile: proxyLogFile })
 			.then((handle) => {
 				proxy = handle;
 			})
-			.catch(() => {});
+			.catch((error: unknown) => {
+				proxyFailure = error instanceof Error ? error.message : String(error);
+			});
 	}
 
 	// Spans are decided once, when pi loads the extension. A pi-meter.json settings file wins
@@ -139,7 +142,9 @@ export default function (pi: ExtensionAPI) {
 					proxyNoticed.add(key);
 					try {
 						ctx?.ui?.notify?.(
-							"pi-meter: selected model does not use the proxy; pi-meter must be listed before pi-commandcode-provider in extension load order so background calls are metered.",
+							proxyFailure
+								? `pi-meter: the metering proxy did not start (${proxyFailure}); background calls are not metered.`
+								: "pi-meter: selected model does not use the proxy; pi-meter must be listed before pi-commandcode-provider in extension load order so background calls are metered.",
 							"warning",
 						);
 					} catch {}

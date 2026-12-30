@@ -24,6 +24,7 @@ export interface StartProxyOptions {
 	logFile?: string | null;
 	sessionId?: string | number | null;
 	modelRegistry?: ModelRegistry | null;
+	now?: () => number;
 }
 
 export interface ProxyHandle {
