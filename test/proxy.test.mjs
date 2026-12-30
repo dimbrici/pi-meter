@@ -38,6 +38,10 @@ function isolate(label = "env") {
 		"PI_METER_PROXY_ORIGINAL_BASE",
 		"PI_METER_PROXY_LOG",
 		"COMMANDCODE_API_BASE",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"http_proxy",
+		"https_proxy",
 	]) {
 		delete process.env[key];
 	}
@@ -379,7 +383,7 @@ test("R10 logging or parsing failures never break a call", async () => {
 			sessionId: "s10",
 		});
 		try {
-			const response = await request(`${proxy.origin}/broken`, {
+			const response = await request(`${proxy.origin}/chat/completions`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: "not json request",
@@ -1174,3 +1178,90 @@ function runChild(command, args, env, timeout = 6000) {
 		});
 	});
 }
+
+test("R8 behind an HTTP proxy the meter proxy does not start and says why", async () => {
+	for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
+		const env = { COMMANDCODE_API_BASE: "http://127.0.0.1:9/provider/v1", [key]: "http://corp.invalid:3128" };
+		const before = { ...env };
+		await assert.rejects(startProxy({ env }), new RegExp(key));
+		assert.deepEqual(env, before);
+	}
+	await withEnv(async () => {
+		const dir = isolate("r8-http-proxy");
+		process.env.PI_METER_DIR = dir;
+		process.env.PI_METER_PROXY = "1";
+		process.env.HTTPS_PROXY = "http://corp.invalid:3128";
+		const ext = await loadExtension();
+		const notices = [];
+		const ctx = ctxOf({ cwd: dir, notify: (message) => notices.push(message) });
+		await ext.handlers.session_start({}, ctx);
+		await ext.handlers.session_shutdown({}, ctx);
+		assert.equal(notices.length, 1);
+		assert.match(notices[0], /HTTPS_PROXY/);
+		assert.equal(process.env.COMMANDCODE_API_BASE, undefined);
+	});
+});
+
+test("R14 DeepSeek V4 calls in Command Code peak hours cost twice the table rate", async () => {
+	await withEnv(async () => {
+		const dir = isolate("r14-peak");
+		const upstream = await serve((req, res) => {
+			req.resume();
+			req.on("end", () => {
+				res.setHeader("content-type", "application/json");
+				res.end(JSON.stringify({ usage: { prompt_tokens: 1_000_000, completion_tokens: 1_000_000 } }));
+			});
+		});
+		let clock = 0;
+		const logFile = join(dir, "proxy.jsonl");
+		const proxy = await startProxy({
+			env: { COMMANDCODE_API_BASE: upstream.url },
+			logFile,
+			sessionId: "s14",
+			modelRegistry: { find: () => ({ cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }) },
+			now: () => clock,
+		});
+		const cases = [
+			["deepseek/deepseek-v4.1-flash", "2026-12-30T02:00:00Z", 6], // Wednesday, peak
+			["deepseek/deepseek-v4-pro", "2026-12-30T09:59:00Z", 6], // peak
+			["deepseek/deepseek-v4.1-flash", "2026-12-30T04:00:00Z", 3], // between the windows
+			["deepseek/deepseek-v4.1-flash", "2026-12-30T10:00:00Z", 3], // after
+			["deepseek/deepseek-v4.1-flash", "2027-01-02T02:00:00Z", 3], // Saturday
+			["other/model", "2026-12-30T02:00:00Z", 3],
+		];
+		try {
+			for (const [model, at] of cases) {
+				clock = Date.parse(at);
+				await request(`${proxy.origin}/chat/completions`, { method: "POST", body: JSON.stringify({ model }) });
+			}
+			const lines = await waitFor(() => {
+				const found = readProxyLog(logFile);
+				return found.length === cases.length && found;
+			});
+			assert.deepEqual(
+				lines.map((line) => line.cost),
+				cases.map(([, , cost]) => cost),
+			);
+		} finally {
+			await proxy.close();
+			await upstream.close();
+		}
+	});
+});
+
+test("R18 a proxy that is never closed does not keep the process alive", async () => {
+	const library = pathToFileURL(join(import.meta.dirname, "..", "lib", "proxy.mjs")).href;
+	const child = spawn(
+		process.execPath,
+		[
+			"--input-type=module",
+			"-e",
+			`import { startProxy } from ${JSON.stringify(library)}; await startProxy({ env: {} });`,
+		],
+		{ stdio: "ignore" },
+	);
+	const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+	const code = await new Promise((resolve) => child.on("exit", (status) => resolve(status)));
+	clearTimeout(timer);
+	assert.equal(code, 0);
+});
