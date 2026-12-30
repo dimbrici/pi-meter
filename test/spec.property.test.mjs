@@ -41,6 +41,12 @@ const ENV_KEYS = [
 	"OTEL_SERVICE_NAME",
 	"OTEL_RESOURCE_ATTRIBUTES",
 	"PI_METER_CONFIG",
+	"PI_METER_PROXY",
+	"PI_METER_PROXY_UPSTREAM",
+	"PI_METER_PROXY_BASE",
+	"PI_METER_PROXY_ORIGINAL_BASE",
+	"PI_METER_PROXY_LOG",
+	"COMMANDCODE_API_BASE",
 	"HOME",
 ];
 
@@ -735,6 +741,10 @@ test("R6 measuring never throws into the session or changes what pi sees", async
 					assert.equal(JSON.stringify(event), eventBefore, `${value.handler} does not change the event`);
 					assert.equal(JSON.stringify(entries), entriesBefore, `${value.handler} does not change the entries`);
 				}
+				assert.equal(process.env.PI_METER_PROXY_UPSTREAM, undefined, "proxy off adds no upstream variable");
+				assert.equal(process.env.PI_METER_PROXY_BASE, undefined, "proxy off adds no parent proxy record");
+				assert.equal(process.env.PI_METER_PROXY_ORIGINAL_BASE, undefined, "proxy off adds no original base record");
+				assert.equal(process.env.COMMANDCODE_API_BASE, undefined, "proxy off changes no provider base");
 				const beforeShutdown = { event: JSON.stringify(event), entries: JSON.stringify(entries) };
 				if (handlers.session_shutdown) {
 					const result = handlers.session_shutdown(event, ctx);

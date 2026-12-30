@@ -57,6 +57,8 @@ import { SPAN_FILE_SUFFIX } from "../lib/flush.mjs";
 import type { Meter, MeterEntry, MeterMessage, MeterRecord } from "../lib/meter.mjs";
 import { meterFile, meterOf, recordMeter } from "../lib/meter.mjs";
 import { headersFrom, resourceFrom, tracesUrl } from "../lib/otlp.mjs";
+import type { ProxyHandle } from "../lib/proxy.mjs";
+import { COMMANDCODE_PROVIDER, proxyEnabled, readProxyLog, restoreParentProxyBase, startProxy } from "../lib/proxy.mjs";
 import type { Tracer } from "../lib/spans.mjs";
 import { agentDir, createTracer, joinTrial, spansDir } from "../lib/spans.mjs";
 import type { SessionTotals } from "../lib/totals.mjs";
@@ -73,6 +75,22 @@ export default function (pi: ExtensionAPI) {
 
 	// The last record written, so that a turn with nothing new writes nothing.
 	let last: Meter | MeterRecord | undefined;
+	const proxyOn = proxyEnabled(process.env);
+	if (!proxyOn) restoreParentProxyBase(process.env);
+	let proxy: ProxyHandle | null = null;
+	let proxyReady: Promise<void> | undefined;
+	let proxyLogFile = process.env.PI_METER_PROXY_LOG || meterFile(process.cwd(), "proxy");
+	const proxyNoticed = new Set<string>();
+	let proxyFailure = "";
+	if (proxyOn) {
+		proxyReady = startProxy({ env: process.env, logFile: proxyLogFile })
+			.then((handle) => {
+				proxy = handle;
+			})
+			.catch((error: unknown) => {
+				proxyFailure = error instanceof Error ? error.message : String(error);
+			});
+	}
 
 	// Spans are decided once, when pi loads the extension. A pi-meter.json settings file wins
 	// over the environment (see ../lib/config.mjs). The variable is set for the process so
@@ -107,6 +125,32 @@ export default function (pi: ExtensionAPI) {
 			last = undefined;
 		}
 		own = null;
+		if (proxyReady) await proxyReady;
+		try {
+			const session = ctx?.sessionManager?.getSessionId?.();
+			if (proxyOn && !process.env.PI_METER_PROXY_LOG && typeof ctx?.cwd === "string") {
+				proxyLogFile = meterFile(ctx.cwd, "proxy");
+			}
+			if (proxy) {
+				proxy.setLogFile(proxyLogFile);
+				if (session !== undefined && session !== null) proxy.setSessionId(session);
+				proxy.setModelRegistry(ctx?.modelRegistry ?? null);
+			}
+			if (proxyOn) {
+				const key = session ?? "unknown";
+				if (!proxyNoticed.has(key) && !modelPointsAtProxy(ctx?.model, proxy)) {
+					proxyNoticed.add(key);
+					try {
+						ctx?.ui?.notify?.(
+							proxyFailure
+								? `pi-meter: the metering proxy did not start (${proxyFailure}); background calls are not metered.`
+								: "pi-meter: selected model does not use the proxy; pi-meter must be listed before pi-commandcode-provider in extension load order so background calls are metered.",
+							"warning",
+						);
+					} catch {}
+				}
+			}
+		} catch {}
 		if (!dir) return;
 		try {
 			const session = ctx.sessionManager.getSessionId();
@@ -192,6 +236,7 @@ export default function (pi: ExtensionAPI) {
 			const name = ctx.sessionManager.getSessionName() || `session-${session}`;
 			const listed = ctx.sessionManager.getEntries();
 			const entries: readonly MeterEntry[] = Array.isArray(listed) ? listed : [];
+			const proxyCalls = proxyOn ? readProxyLog(proxyLogFile).filter((call) => call.sessionId === session) : [];
 			const record = recordMeter({
 				file: meterFile(ctx.cwd, name),
 				entries: withEnding(entries, message),
@@ -199,6 +244,7 @@ export default function (pi: ExtensionAPI) {
 				agent: name,
 				cwd: ctx.cwd,
 				last,
+				proxyCalls,
 			});
 			if (record) last = record;
 		} catch (error) {
@@ -237,6 +283,13 @@ export default function (pi: ExtensionAPI) {
 		if (message?.role === "assistant") guard((t) => t.assistantEnd(message));
 	});
 	pi.on("session_shutdown", async (_event, ctx) => {
+		if (proxyReady) await proxyReady;
+		let closing: Promise<void> | null = null;
+		try {
+			closing = proxy?.close() ?? null;
+		} catch {}
+		await Promise.resolve(closing);
+		// Closing cuts off in-flight calls and logs them; read those lines before the final record.
 		updateTotals(ctx);
 		recordSession(ctx);
 		guard((t) => t.shutdown());
@@ -258,5 +311,37 @@ export default function (pi: ExtensionAPI) {
 		pi.on("session_before_compact", async () => guard((t) => t.compactionStart()));
 		pi.on("tool_execution_start", async (event) => guard((t) => t.toolStart(event ?? {})));
 		pi.on("tool_execution_end", async (event) => guard((t) => t.toolEnd(event ?? {})));
+	}
+	return proxyReady;
+}
+
+interface ProxyModel {
+	provider: string;
+	baseUrl: string;
+}
+
+function isProxyModel(model: unknown): model is ProxyModel {
+	return (
+		typeof model === "object" &&
+		model !== null &&
+		"provider" in model &&
+		typeof model.provider === "string" &&
+		"baseUrl" in model &&
+		typeof model.baseUrl === "string"
+	);
+}
+
+function modelPointsAtProxy(model: unknown, proxy: ProxyHandle | null): boolean {
+	if (!model || typeof model !== "object" || !proxy?.proxyBase) return false;
+	if (!isProxyModel(model) || model.provider !== COMMANDCODE_PROVIDER) return false;
+	try {
+		const modelUrl = new URL(model.baseUrl);
+		const proxyUrl = new URL(proxy.proxyBase);
+		if (modelUrl.origin !== proxyUrl.origin) return false;
+		const basePath = proxyUrl.pathname.replace(/\/+$/, "");
+		if (!basePath) return true;
+		return modelUrl.pathname === basePath || modelUrl.pathname.startsWith(`${basePath}/`);
+	} catch {
+		return false;
 	}
 }

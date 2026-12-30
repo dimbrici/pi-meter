@@ -1,5 +1,7 @@
 import type { Usage } from "@earendil-works/pi-ai";
 
+import type { ProxyCall } from "./proxy.mjs";
+
 export interface MeterMessage {
 	role: string;
 	usage?: Usage;
@@ -34,6 +36,21 @@ export interface Meter extends MeterFigures {
 	lastAt: number | null;
 }
 
+export interface ProxyFigures {
+	calls: number;
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	totalTokens: number;
+	cost: number;
+	unknownCost: number;
+}
+
+export interface ProxyReport extends ProxyFigures {
+	notRecordedByPi: ProxyFigures;
+}
+
 export interface MeterRecord extends MeterFigures {
 	at: string;
 	agent: string;
@@ -43,10 +60,15 @@ export interface MeterRecord extends MeterFigures {
 	models: string[];
 	firstAt: string | null;
 	lastAt: string | null;
+	proxy?: ProxyReport;
 }
 
 export function meterOf(entries: readonly MeterEntry[]): Meter;
 export function meterFile(cwd: string, name: string, options?: { env?: NodeJS.ProcessEnv; home?: string }): string;
+export function notRecordedByPi(
+	entries: readonly MeterEntry[],
+	proxyCalls: readonly ProxyCall[] | null | undefined,
+): ProxyCall[];
 export function recordMeter(options: {
 	file: string;
 	entries: readonly MeterEntry[];
@@ -54,5 +76,6 @@ export function recordMeter(options: {
 	agent: string;
 	cwd: string;
 	now?: Date;
-	last?: MeterFigures;
+	last?: MeterFigures & { proxy?: ProxyReport };
+	proxyCalls?: readonly ProxyCall[] | null;
 }): MeterRecord | null;
